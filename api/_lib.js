@@ -11,7 +11,8 @@ import crypto from 'node:crypto';
 export const hasBlob = () => !!process.env.BLOB_READ_WRITE_TOKEN;
 export const hasGoogle = () => !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 export const googleRedirectUri = () => process.env.GOOGLE_REDIRECT_URI || 'https://onesketch-app.vercel.app/api/app?action=google-callback';
-export const storageMode = () => (hasBlob() ? 'blob' : 'memory-dev');
+export const storageMode = () => (!hasBlob() ? 'memory-dev'
+  : (typeof blobDown === 'function' && blobDown()) ? 'blob-suspended-memory-fallback' : 'blob');
 export const uid = (email) =>
   crypto.createHash('sha256').update(String(email).trim().toLowerCase()).digest('hex').slice(0, 32);
 const secret = () => process.env.SESSION_SECRET || process.env.BLOB_READ_WRITE_TOKEN || 'dev-only-change-me';
@@ -82,34 +83,57 @@ export function verifyValue(val) {
 const mem = (globalThis.__onesketchMem ||= new Map());
 const memMeta = (globalThis.__onesketchMemMeta ||= new Map());
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
+// If the Blob store is suspended/over limit, keep the site working from
+// in-instance memory instead of failing every write (rooms/voice keep
+// working for the session; health reports the fallback honestly).
+let blobDownUntil = 0;
+export const blobDown = () => Date.now() < blobDownUntil;
+const listCache = (globalThis.__onesketchListCache ||= new Map());
+function memSave(pathname, obj) {
+  mem.set(pathname, clone(obj)); memMeta.set(pathname, Date.now());
+  for (const k of [...listCache.keys()]) if (pathname.startsWith(k)) listCache.delete(k);
+}
 
 export async function loadJson(pathname) {
-  if (!hasBlob()) return mem.has(pathname) ? clone(mem.get(pathname)) : null;
+  if (!hasBlob() || blobDown()) return mem.has(pathname) ? clone(mem.get(pathname)) : null;
+  if (mem.has(pathname) && Date.now() - (memMeta.get(pathname) || 0) < 600000) {
+    return clone(mem.get(pathname));
+  }
   try {
     const { get } = await blob();
     const r = await get(pathname, { access: 'private', useCache: false });
-    if (!r || !r.stream) return null;
+    if (!r || !r.stream) return mem.has(pathname) ? clone(mem.get(pathname)) : null;
     return JSON.parse(await new Response(r.stream).text());
-  } catch { return null; }
+  } catch {
+    blobDownUntil = Date.now() + 600000;
+    return mem.has(pathname) ? clone(mem.get(pathname)) : null;
+  }
 }
 export async function saveJson(pathname, obj) {
-  if (!hasBlob()) { mem.set(pathname, clone(obj)); memMeta.set(pathname, Date.now()); return; }
-  const { put } = await blob();
-  await put(pathname, JSON.stringify(obj), {
-    access: 'private', contentType: 'application/json', addRandomSuffix: false, allowOverwrite: true,
-  });
+  if (!hasBlob() || blobDown()) { memSave(pathname, obj); return; }
+  try {
+    const { put } = await blob();
+    await put(pathname, JSON.stringify(obj), {
+      access: 'private', contentType: 'application/json', addRandomSuffix: false, allowOverwrite: true,
+    });
+    memSave(pathname, obj);
+  } catch (e) {
+    blobDownUntil = Date.now() + 600000;
+    console.error('[onesketch] blob write failed, memory fallback:', e && e.message);
+    memSave(pathname, obj);
+  }
 }
 export async function deleteJson(pathname) {
   if (!pathname) return;
-  if (!hasBlob()) { mem.delete(pathname); memMeta.delete(pathname); return; }
+  mem.delete(pathname); memMeta.delete(pathname);
+  for (const k of [...listCache.keys()]) if (pathname.startsWith(k)) listCache.delete(k);
+  if (!hasBlob() || blobDown()) return;
   try { const { del } = await blob(); await del(pathname); } catch {}
 }
 // Delete every record under a prefix (e.g. all snapshots of a room).
 export async function deleteJsonPrefix(prefix) {
-  if (!hasBlob()) {
-    for (const k of [...mem.keys()]) if (k.startsWith(prefix)) { mem.delete(k); memMeta.delete(k); }
-    return;
-  }
+  for (const k of [...mem.keys()]) if (k.startsWith(prefix)) { mem.delete(k); memMeta.delete(k); }
+  if (!hasBlob() || blobDown()) return;
   try {
     const { list, del } = await blob();
     let cursor;
@@ -170,9 +194,17 @@ export const newId = (prefix = 'id') =>
 // Used for per-entity storage (one blob per stroke/element/message/peer/
 // signal) so concurrent writers never overwrite each other.
 export async function listJson(prefix) {
-  if (!hasBlob()) {
-    return [...mem.keys()].filter((k) => k.startsWith(prefix)).sort()
-      .map((pathname) => ({ pathname, uploadedAt: memMeta.get(pathname) || 0, size: JSON.stringify(mem.get(pathname)).length }));
+  const memItems = [...mem.keys()].filter((k) => k.startsWith(prefix)).sort()
+    .map((pathname) => ({ pathname, uploadedAt: memMeta.get(pathname) || 0, size: JSON.stringify(mem.get(pathname)).length }));
+  if (!hasBlob() || blobDown()) return memItems;
+  const cached = listCache.get(prefix);
+  if (cached && Date.now() - cached.at < 800) {
+    const byPath = new Map(cached.items.map((x) => [x.pathname, x]));
+    for (const m of memItems) {
+      const prev = byPath.get(m.pathname);
+      if (!prev || m.uploadedAt > prev.uploadedAt) byPath.set(m.pathname, m);
+    }
+    return [...byPath.values()];
   }
   try {
     const { list } = await blob();
@@ -189,6 +221,15 @@ export async function listJson(prefix) {
       }
       cursor = r.hasMore ? r.cursor : undefined;
     } while (cursor && out.length < 5000);
-    return out;
-  } catch { return []; }
+    listCache.set(prefix, { at: Date.now(), items: out });
+    const byPath = new Map(out.map((x) => [x.pathname, x]));
+    for (const m of memItems) {
+      const prev = byPath.get(m.pathname);
+      if (!prev || m.uploadedAt > prev.uploadedAt) byPath.set(m.pathname, m);
+    }
+    return [...byPath.values()];
+  } catch {
+    blobDownUntil = Date.now() + 600000;
+    return memItems;
+  }
 }

@@ -25,12 +25,13 @@ async function runSync(force){
   if(!R||R.syncBusy)return;R.syncBusy=true;
   const room=R;
   try{
-    const needPresence=room.presenceDirty||Date.now()-room.lastPresenceAt>4000;
+    const needPresence=room.presenceDirty||Date.now()-room.lastPresenceAt>9000;
     const d=await api("sync",{code:room.code,clientId,name:myName,color:myColor,
       x:Math.round(room.cursor.x),y:Math.round(room.cursor.y),
       voice:!!room.voice.on,muted:!!room.voice.muted,speaking:!!room.voice.speaking,
+      relay:!!room.voice.relayWant,
       codeDocId:room.codeDocId||null,laser:room.laser,presence:needPresence,
-      since:room.since,voiceAfter:room.voice.after});
+      since:room.since,voiceAfter:room.voice.after,vchunkAfter:room.voice.chunkAfter||0});
     if(R!==room)return;
     room.syncFails=0;
     if(needPresence){room.presenceDirty=false;room.lastPresenceAt=Date.now()}
@@ -40,8 +41,8 @@ async function runSync(force){
     if(R===room){
       room.syncBusy=false;
       clearTimeout(room.syncTimer);
-      const delay=document.hidden?4000:room.syncFails?Math.min(6000,1200*room.syncFails)
-        :room.voice.on?150:300;
+      const delay=document.hidden?6000:room.syncFails?Math.min(6000,1200*room.syncFails)
+        :room.voice.on?500:900;
       room.syncTimer=setTimeout(()=>runSync(),delay);
       if(room.syncQueued){room.syncQueued=false;setTimeout(()=>syncNow(),60)}
     }
@@ -123,7 +124,7 @@ function applySync(d,force){
     else{room.unread+=newMsgs.filter(m=>m.clientId!==clientId).length;updateChatBadge()}
   }
   // presence + voice
-  const peerSig=JSON.stringify((d.peers||[]).map(p=>[p.clientId,p.name,p.x,p.y,p.voice,p.muted,p.speaking,p.laser&&p.laser.at]));
+  const peerSig=JSON.stringify((d.peers||[]).map(p=>[p.clientId,p.name,p.x,p.y,p.voice,p.muted,p.speaking,p.relay,p.laser&&p.laser.at]));
   if(peerSig!==room._peerSig){
     room._peerSig=peerSig;room.peers=d.peers||[];renderPresence();
     if(room.panel==="voice")renderVoiceList();
@@ -132,6 +133,7 @@ function applySync(d,force){
   if(room.voice.on){
     syncVoicePeers();
     if(d.signals&&d.signals.length)handleVoiceSignals(d.signals);
+    if(d.vchunks&&d.vchunks.length)playRelayChunks(d.vchunks);
   }
 }
 async function pollRoom(force){return syncNow(force)}
@@ -144,6 +146,7 @@ function renderVoicePanel(host){
     +(v.on
       ?'<div class="row"><button class="btn '+(v.muted?"primary":"")+'" id="v-mute">'+(v.muted?"🔇 Unmute":"🎙️ Mute")+"</button>"
        +'<button class="btn danger" id="v-leave">Leave voice</button></div>'
+       +(v.needTap?'<button class="btn primary" id="v-taphear" style="width:100%;padding:13px;margin-top:10px">🔊 Tap to enable sound</button>':"")
        +'<label class="lbl">Your mic level '+(v.muted?"(muted)":"— speak to test")+'</label>'
        +'<div class="micmeter"><div id="v-level"></div></div>'
        +'<div class="muted small" id="v-status" style="margin-top:8px"></div>'
@@ -158,6 +161,7 @@ function renderVoicePanel(host){
     R.presenceDirty=true;renderVoicePanel(host);syncNow();
   };
   const leave=$("#v-leave");if(leave)leave.onclick=()=>{leaveVoice();renderVoicePanel(host)};
+  const tap=$("#v-taphear");if(tap)tap.onclick=()=>enableVoiceSound(host);
 }
 function voiceStatusText(){
   const v=R.voice;if(!v.on)return "";
@@ -165,9 +169,16 @@ function voiceStatusText(){
   if(!peers.length)return "Waiting for others — ask a friend to tap Voice → Join voice.";
   return peers.map(p=>{
     const st=v.status[p.clientId]||"connecting";
-    const label=st==="connected"?"🟢 connected":st==="failed"?"🔴 failed — tap Reconnect in list":"🟡 connecting…";
+    const hearing=v.lastHearAt&&Date.now()-v.lastHearAt[p.clientId]<4000;
+    const relayHearing=v.relayHearAt&&Date.now()-v.relayHearAt[p.clientId]<4000;
+    const label=hearing?"🟢 connected · hearing them"
+      :relayHearing?"🟢 backup relay voice · hearing them"
+      :st==="connected"?"🟢 connected · waiting for their voice"
+      :(v.relayOn?"🟡 connecting direct… backup relay voice on"
+      :st==="failed"?"🔴 direct failed — backup relay starting":"🟡 connecting…");
     return esc(p.name||"Guest")+": "+label;
-  }).join("<br>");
+  }).join("<br>")
+  +(v.needTap?'<br><b>🔊 Sound blocked by browser — tap "Tap to enable sound" above.</b>':"");
 }
 function updateVoiceStatus(){
   const el=$("#v-status");if(el)el.innerHTML=voiceStatusText();
@@ -190,32 +201,64 @@ function renderVoiceList(){
   host.querySelectorAll("[data-vretry]").forEach(b=>b.onclick=()=>retryVoicePeer(b.dataset.vretry));
   updateVoiceStatus();
 }
+const DEFAULT_ICE=[
+  {urls:"stun:stun.l.google.com:19302"},
+  {urls:"stun:stun1.l.google.com:19302"},
+  {urls:"stun:stun.cloudflare.com:3478"},
+  {urls:"turn:openrelay.metered.ca:80",username:"openrelayproject",credential:"openrelayproject"},
+  {urls:"turn:openrelay.metered.ca:443",username:"openrelayproject",credential:"openrelayproject"},
+  {urls:"turn:openrelay.metered.ca:443?transport=tcp",username:"openrelayproject",credential:"openrelayproject"},
+  {urls:"turns:openrelay.metered.ca:443?transport=tcp",username:"openrelayproject",credential:"openrelayproject"}];
 async function joinVoice(){
   const v=R.voice;
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
     toast("Voice needs a microphone — this browser does not support it.","err");return;
   }
+  /* fetch TURN/STUN config (env-overridable on server); defaults if offline */
+  try{const d=await api("iceConfig",{});
+    if(d.iceServers&&d.iceServers.length)v.iceServers=d.iceServers;
+  }catch(e){v.iceServers=DEFAULT_ICE}
+  if(!v.iceServers)v.iceServers=DEFAULT_ICE;
   try{
     v.stream=await navigator.mediaDevices.getUserMedia({audio:{
-      echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+      echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
   }catch(e){
-    toast("Microphone blocked or missing. Allow mic access in your browser, then tap Join voice again.","err");return;
+    try{v.stream=await navigator.mediaDevices.getUserMedia({audio:true})}
+    catch(e2){
+      toast("Microphone blocked or missing. Allow mic access in your browser, then tap Join voice again.","err");return;
+    }
   }
-  v.on=true;v.muted=false;v.status={};v.seenAt={};
+  v.on=true;v.muted=false;v.status={};v.seenAt={};v.firstSeenAt={};
+  v.lastHearAt={};v.relayHearAt={};v.heardBytes={};v.connectedAt={};
+  v.needTap=false;v.relayOn=false;v.relayWant=false;v.chunkAfter=Date.now();v.chunkSeq=0;
   const fab=$("#fab-voice");if(fab)fab.classList.add("on");
-  startSpeakingMeter();
+  startSpeakingMeter();startVoiceStats();
   R.presenceDirty=true;await syncNow();syncVoicePeers();
   if(R.panel==="voice")renderVoicePanel($("#panelhost"));
   toast("You're in voice 🎙️","ok");
+}
+function enableVoiceSound(host){
+  const v=R.voice;
+  if(v.audioCtx&&v.audioCtx.state==="suspended")v.audioCtx.resume().catch(()=>{});
+  let allOk=true;
+  Object.values(v.audios).forEach(a=>{
+    a.muted=false;a.volume=1;
+    a.play().catch(()=>{allOk=false});
+  });
+  v.needTap=false;
+  if(R.panel==="voice")renderVoicePanel(host||$("#panelhost"));
+  toast(allOk?"Sound on 🔊":"Tap again if you still cannot hear.","ok");
 }
 function leaveVoice(silent){
   const v=R&&R.voice;if(!v)return;
   Object.values(v.pcs).forEach(pc=>{try{pc.close()}catch(e){}});
   Object.values(v.audios).forEach(a=>{a.srcObject=null;a.remove()});
   v.pcs={};v.audios={};v.status={};
+  stopRelayCapture();v.relayOn=false;v.relayWant=false;v.needTap=false;
   if(v.stream)v.stream.getTracks().forEach(tr=>tr.stop());
   v.stream=null;v.on=false;v.speaking=false;v.level=0;
   if(v.meterTimer)clearInterval(v.meterTimer);
+  if(v.statsTimer)clearInterval(v.statsTimer);
   if(v.audioCtx){v.audioCtx.close().catch(()=>{});v.audioCtx=null}
   const fab=$("#fab-voice");if(fab)fab.classList.remove("on");
   if(R)R.presenceDirty=true;
@@ -228,6 +271,7 @@ function startSpeakingMeter(){
     const ctx=new AC();v.audioCtx=ctx;
     if(ctx.state==="suspended")ctx.resume().catch(()=>{});
     const src=ctx.createMediaStreamSource(v.stream),an=ctx.createAnalyser();
+    v.micSource=src;
     an.fftSize=512;src.connect(an);
     const data=new Uint8Array(an.frequencyBinCount);
     v.meterTimer=setInterval(()=>{
@@ -249,35 +293,42 @@ function setVoiceStatus(peerId,st){
 function voicePC(peerId){
   const v=R.voice;
   if(v.pcs[peerId])return v.pcs[peerId];
-  const pc=new RTCPeerConnection({iceServers:[
-    {urls:"stun:stun.l.google.com:19302"},
-    {urls:"stun:stun1.l.google.com:19302"},
-    {urls:"stun:stun.cloudflare.com:3478"}]});
-  pc._iceQueue=[];pc._makingOffer=false;
+  const pc=new RTCPeerConnection({iceServers:v.iceServers||DEFAULT_ICE,iceCandidatePoolSize:4});
+  pc._iceQueue=[];pc._makingOffer=false;pc._restarts=0;
   v.pcs[peerId]=pc;setVoiceStatus(peerId,"connecting");
   if(v.stream)v.stream.getTracks().forEach(tr=>pc.addTrack(tr,v.stream));
   pc.onicecandidate=e=>{if(e.candidate)sendSignal(peerId,"ice",e.candidate.toJSON?e.candidate.toJSON():e.candidate)};
   pc.ontrack=e=>{
     let a=v.audios[peerId];
     if(!a){a=document.createElement("audio");a.autoplay=true;a.playsInline=true;
-      a.muted=false;a.volume=1;a.style.display="none";document.body.appendChild(a);v.audios[peerId]=a}
+      a.setAttribute("playsinline","");a.muted=false;a.volume=1;
+      a.style.cssText="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none";
+      document.body.appendChild(a);v.audios[peerId]=a}
     a.srcObject=(e.streams&&e.streams[0])||new MediaStream([e.track]);
     a.muted=false;a.volume=1;
-    const play=()=>a.play().catch(()=>{});
+    const play=()=>{const p=a.play();if(p)p.catch(()=>{
+      /* autoplay blocked (common on iOS): surface a tap button, never silent-fail */
+      if(!v.needTap){v.needTap=true;
+        toast("🔊 Tap Voice → Tap to enable sound","err");
+        if(R.panel==="voice")renderVoicePanel($("#panelhost"))}
+    })};
     play();setTimeout(play,400);setTimeout(play,1200);
     e.track.onunmute=play;
   };
+  const markConnected=()=>{
+    if(v.status[peerId]!=="connected"){
+      v.connectedAt[peerId]=Date.now();setVoiceStatus(peerId,"connected");
+    }
+  };
   pc.onconnectionstatechange=()=>{
     const st=pc.connectionState;
-    if(st==="connected")setVoiceStatus(peerId,"connected");
-    else if(st==="failed"){setVoiceStatus(peerId,"failed");
-      try{pc.restartIce()}catch(e){}}
-    else if(st==="disconnected")setVoiceStatus(peerId,"connecting");
+    if(st==="connected")markConnected();
+    else if(st==="failed"){setVoiceStatus(peerId,"failed");scheduleIceRestart(peerId)}
+    else if(st==="disconnected"){setVoiceStatus(peerId,"connecting");scheduleIceRestart(peerId,5000)}
   };
   pc.oniceconnectionstatechange=()=>{
-    if(pc.iceConnectionState==="connected"||pc.iceConnectionState==="completed")
-      setVoiceStatus(peerId,"connected");
-    if(pc.iceConnectionState==="failed")setVoiceStatus(peerId,"failed");
+    if(pc.iceConnectionState==="connected"||pc.iceConnectionState==="completed")markConnected();
+    if(pc.iceConnectionState==="failed"){setVoiceStatus(peerId,"failed");scheduleIceRestart(peerId)}
   };
   return pc;
 }
@@ -288,13 +339,25 @@ function retryVoicePeer(peerId){
   makeVoiceOffer(peerId,true);
   if(R.panel==="voice")renderVoiceList();
 }
-async function makeVoiceOffer(peerId,force){
+function scheduleIceRestart(peerId,delay){
+  const v=R.voice;const pc=v.pcs[peerId];if(!pc||pc._restartTimer)return;
+  if(pc._restarts>=3)return; /* relay fallback takes over */
+  pc._restartTimer=setTimeout(()=>{
+    pc._restartTimer=null;
+    if(!v.on||v.pcs[peerId]!==pc)return;
+    if(pc.connectionState==="connected")return;
+    pc._restarts++;
+    try{pc.restartIce()}catch(e){}
+    makeVoiceOffer(peerId,true,true);
+  },delay||1500);
+}
+async function makeVoiceOffer(peerId,force,iceRestart){
   const v=R.voice;if(!v.on)return;
   const pc=voicePC(peerId);
   if(pc._makingOffer||(!force&&pc.signalingState!=="stable"))return;
   try{
     pc._makingOffer=true;
-    const offer=await pc.createOffer({offerToReceiveAudio:true});
+    const offer=await pc.createOffer({offerToReceiveAudio:true,iceRestart:!!iceRestart});
     await pc.setLocalDescription(offer);
     await sendSignal(peerId,"offer",{type:pc.localDescription.type,sdp:pc.localDescription.sdp});
   }catch(e){setVoiceStatus(peerId,"failed")}
@@ -309,6 +372,7 @@ function syncVoicePeers(){
   const nowMs=Date.now();
   for(const p of peers){
     v.seenAt[p.clientId]=nowMs;
+    if(!v.firstSeenAt[p.clientId])v.firstSeenAt[p.clientId]=nowMs;
     if(!v.pcs[p.clientId]&&clientId<p.clientId)makeVoiceOffer(p.clientId);
     else if(!v.pcs[p.clientId]&&nowMs-(v._waitSince&&v._waitSince[p.clientId]||nowMs)>6000){
       /* initiator never called (their tab asleep?) — call them ourselves */
@@ -320,9 +384,148 @@ function syncVoicePeers(){
   Object.keys(v.pcs).forEach(id=>{
     if(!peers.some(p=>p.clientId===id)&&nowMs-(v.seenAt[id]||0)>20000){
       try{v.pcs[id].close()}catch(e){}delete v.pcs[id];delete v.status[id];
+      delete v.firstSeenAt[id];
       if(v.audios[id]){v.audios[id].remove();delete v.audios[id]}
     }
   });
+  updateRelayMode(peers);
+}
+/* ---- Hearing diagnostics + backup relay voice ----
+   If WebRTC audio is not actually arriving (NAT/TURN failure, one-way
+   audio), fall back to short PCM chunks relayed through the server so
+   people can always hear each other. Stops automatically once direct
+   audio is flowing. */
+function startVoiceStats(){
+  const v=R.voice;
+  if(v.statsTimer)clearInterval(v.statsTimer);
+  v.statsTimer=setInterval(async()=>{
+    if(!R||!v.on)return;
+    for(const [peerId,pc] of Object.entries(v.pcs)){
+      try{
+        const rep=await pc.getStats();let inbound=null;
+        rep.forEach(r=>{if(r.type==="inbound-rtp"&&r.kind==="audio")inbound=r});
+        if(inbound){
+          const prev=v.heardBytes[peerId]||0;
+          if(inbound.bytesReceived>prev+200){
+            v.lastHearAt[peerId]=Date.now();
+            if(R.panel==="voice")updateVoiceStatus();
+          }
+          v.heardBytes[peerId]=inbound.bytesReceived;
+        }
+      }catch(e){}
+    }
+    updateRelayMode(R.peers.filter(p=>p.voice&&p.clientId!==clientId));
+  },2000);
+}
+function peerNeedsRelay(p){
+  const v=R.voice,nowMs=Date.now();
+  const st=v.status[p.clientId];
+  const first=v.firstSeenAt[p.clientId]||nowMs;
+  if(st!=="connected")return nowMs-first>7000;
+  /* connected but never actually heard them (one-way audio) */
+  if(!p.muted&&!v.lastHearAt[p.clientId]&&v.connectedAt[p.clientId]
+     &&nowMs-v.connectedAt[p.clientId]>9000)return true;
+  return false;
+}
+function updateRelayMode(peers){
+  const v=R.voice;if(!v.on)return;
+  peers=peers||[];
+  const want=peers.some(peerNeedsRelay);
+  if(want!==!!v.relayWant){v.relayWant=want;R.presenceDirty=true;syncNow()}
+  const shouldSend=want||peers.some(p=>p.relay);
+  if(shouldSend&&!v.relayOn)startRelayCapture();
+  else if(!shouldSend&&v.relayOn)stopRelayCapture();
+  if(R.panel==="voice")updateVoiceStatus();
+}
+function startRelayCapture(){
+  const v=R.voice;
+  if(v.relayOn||!v.stream)return;
+  try{
+    if(!v.audioCtx||!v.micSource)startSpeakingMeter();
+    const ctx=v.audioCtx;if(!ctx||!v.micSource)return;
+    if(ctx.state==="suspended")ctx.resume().catch(()=>{});
+    const proc=ctx.createScriptProcessor(4096,1,1);
+    v.relayProc=proc;v.relayBuf=[];v.relayBufLen=0;v.relaySending=0;
+    const ratio=Math.max(1,Math.round(ctx.sampleRate/12000));
+    proc.onaudioprocess=e=>{
+      if(!v.on||v.muted)return;
+      const input=e.inputBuffer.getChannelData(0);
+      const outLen=Math.floor(input.length/ratio);
+      const out=new Float32Array(outLen);
+      for(let i=0;i<outLen;i++){
+        let sum=0;for(let j=0;j<ratio;j++)sum+=input[i*ratio+j]||0;
+        out[i]=sum/ratio;
+      }
+      v.relayBuf.push(out);v.relayBufLen+=outLen;
+      if(v.relayBufLen>=15000)flushRelayChunk();
+    };
+    v.micSource.connect(proc);
+    const muteGain=ctx.createGain();muteGain.gain.value=0;
+    proc.connect(muteGain);muteGain.connect(ctx.destination);
+    v.relayOn=true;
+    toast("Backup relay voice on — direct connection is struggling.","ok");
+  }catch(e){/* relay optional */}
+}
+function stopRelayCapture(){
+  const v=R&&R.voice;if(!v)return;
+  if(v.relayProc){try{v.relayProc.disconnect()}catch(e){}v.relayProc=null}
+  v.relayBuf=[];v.relayBufLen=0;v.relayOn=false;
+}
+function flushRelayChunk(){
+  const v=R.voice;
+  const total=v.relayBufLen;if(!total)return;
+  const pcm=new Int16Array(total);let off=0;
+  for(const part of v.relayBuf){
+    for(let i=0;i<part.length;i++){
+      const s=Math.max(-1,Math.min(1,part[i]));
+      pcm[off++]=s<0?s*32768:s*32767;
+    }
+  }
+  v.relayBuf=[];v.relayBufLen=0;
+  if(v.relaySending>=2)return; /* drop rather than build up delay */
+  const bytes=new Uint8Array(pcm.buffer);let bin="";
+  for(let i=0;i<bytes.length;i+=8192)
+    bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));
+  v.relaySending++;
+  api("voiceChunk",{code:R.code,from:clientId,seq:++v.chunkSeq,data:btoa(bin)})
+    .catch(()=>{}).finally(()=>{v.relaySending--});
+}
+function playRelayChunks(chunks){
+  const v=R.voice;if(!v.on)return;
+  for(const ch of chunks){
+    if(ch.at&&ch.at>v.chunkAfter)v.chunkAfter=ch.at;
+    if(!ch.data||ch.from===clientId)continue;
+    /* skip relay copy when direct audio from them is already flowing */
+    if(v.lastHearAt[ch.from]&&Date.now()-v.lastHearAt[ch.from]<3000)continue;
+    try{
+      if(!v.audioCtx)startSpeakingMeter();
+      const ctx=v.audioCtx;if(!ctx)continue;
+      if(ctx.state==="suspended"){
+        ctx.resume().catch(()=>{
+          if(!v.needTap){v.needTap=true;
+            if(R.panel==="voice")renderVoicePanel($("#panelhost"))}
+        });
+      }
+      const bin=atob(ch.data);
+      const bytes=new Uint8Array(bin.length);
+      for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+      const pcm=new Int16Array(bytes.buffer,0,Math.floor(bytes.length/2));
+      const buf=ctx.createBuffer(1,pcm.length,12000);
+      const chData=buf.getChannelData(0);
+      for(let i=0;i<pcm.length;i++)chData[i]=pcm[i]/32768;
+      const src=ctx.createBufferSource();src.buffer=buf;
+      const gain=ctx.createGain();gain.gain.value=1.4;
+      src.connect(gain);gain.connect(ctx.destination);
+      v.relayPlayAt=v.relayPlayAt||{};
+      const nowT=ctx.currentTime;
+      let startAt=Math.max(nowT+0.06,v.relayPlayAt[ch.from]||0);
+      if(startAt>nowT+1.6)startAt=nowT+0.06; /* fell behind: resync */
+      src.start(startAt);
+      v.relayPlayAt[ch.from]=startAt+buf.duration;
+      v.relayHearAt[ch.from]=Date.now();
+      if(R.panel==="voice")updateVoiceStatus();
+    }catch(e){}
+  }
 }
 async function handleVoiceSignals(signals){
   const v=R.voice;if(!v.on)return;

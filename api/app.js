@@ -286,7 +286,7 @@ async function loadChat(code) {
 async function loadPeers(code) {
   const ents = await loadEntities(code, 'presence');
   const t = now();
-  return ents.map(stripTs).filter((peer) => peer && t - (Number(peer.at) || 0) < 9000);
+  return ents.map(stripTs).filter((peer) => peer && t - (Number(peer.at) || 0) < 20000);
 }
 
 // ---- actions ----
@@ -296,6 +296,35 @@ const actions = {
   },
   async 'auth-config'() {
     return { google: hasGoogle(), password: true, guest: true };
+  },
+  // ICE servers for voice. STUN alone cannot cross mobile CGNAT / symmetric
+  // NAT (the "speak on one device, silence on the other" bug), so TURN relay
+  // servers are included. Defaults are the free OpenRelay public TURN;
+  // override with TURN_URLS (comma-separated) + TURN_USERNAME +
+  // TURN_CREDENTIAL env vars for a private/paid TURN account.
+  async iceConfig() {
+    const turnUrls = String(process.env.TURN_URLS || '')
+      .split(',').map((u) => u.trim()).filter(Boolean);
+    const iceServers = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
+    ];
+    if (turnUrls.length && process.env.TURN_USERNAME) {
+      iceServers.push({
+        urls: turnUrls,
+        username: process.env.TURN_USERNAME,
+        credential: process.env.TURN_CREDENTIAL || '',
+      });
+    } else {
+      iceServers.push(
+        { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+        { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+        { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
+        { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
+      );
+    }
+    return { iceServers };
   },
 
   // -- auth --
@@ -413,7 +442,7 @@ const actions = {
       writes.push(saveJson(entPath(room.code, 'presence', clientId), {
         clientId, name: s(b.name, 60) || 'Guest', color: color(b.color),
         x: num(b.x, -100, BOARD_W, -100), y: num(b.y, -100, BOARD_H, -100), at: now(),
-        voice: !!b.voice, muted: !!b.muted, speaking: !!b.speaking,
+        voice: !!b.voice, muted: !!b.muted, speaking: !!b.speaking, relay: !!b.relay,
         codeDocId: s(b.codeDocId, 64) || null,
         laser: b.laser && Number.isFinite(Number(b.laser.x))
           ? { x: num(b.laser.x, 0, BOARD_W, 0), y: num(b.laser.y, 0, BOARD_H, 0), at: now() } : null,
@@ -423,11 +452,14 @@ const actions = {
     const all = await listJson(`e/${room.code}/`);
     const byKind = { strokes: [], elements: [], docs: [], chat: [], presence: [] };
     const sigList = [];
+    const chunkList = [];
     for (const b of all) {
       const parts = b.pathname.split('/'); // e, code, kind, [to,] file
       const kind = parts[2];
       if (kind === 'signals') {
         if (clientId && parts[3] === safeId(clientId)) sigList.push(b);
+      } else if (kind === 'vchunks') {
+        chunkList.push(b);
       } else if (byKind[kind]) byKind[kind].push(b);
     }
     const changed = {};
@@ -437,7 +469,7 @@ const actions = {
       manifest[kind] = list.map((x) => idFromPath(x.pathname));
       if (kind === 'presence') {
         const peers = await Promise.all(list.map((x) => loadJson(x.pathname)));
-        changed.peers = peers.filter((peer) => peer && now() - (Number(peer.at) || 0) < 9000);
+        changed.peers = peers.filter((peer) => peer && now() - (Number(peer.at) || 0) < 20000);
         return;
       }
       const from = Number(since[kind]) || 0;
@@ -458,6 +490,20 @@ const actions = {
       const v = await loadJson(x.pathname);
       return v ? { ...v, at: x.at } : null;
     }))).filter(Boolean);
+    // relay-voice audio chunks (fallback when WebRTC cannot connect):
+    // only for clients currently in voice, newer than their cursor, not own.
+    let vchunks = [];
+    if (b.voice) {
+      const chunkAfter = Number(b.vchunkAfter) || 0;
+      const fresh = chunkList
+        .map((x) => ({ ...x, at: Number(idFromPath(x.pathname).split('-')[0]) || x.uploadedAt, from: x.pathname.split('/')[3] }))
+        .filter((x) => x.at > chunkAfter && now() - x.at <= 30000 && x.from !== safeId(clientId))
+        .sort((a, z) => a.at - z.at).slice(-24);
+      vchunks = (await Promise.all(fresh.map(async (x) => {
+        const v = await loadJson(x.pathname);
+        return v ? { ...v, at: x.at } : null;
+      }))).filter(Boolean);
+    }
     // legacy arrays (old rooms / imports / restores): send when room record
     // changed since client's legacy cursor; ids always in manifest.
     const legacy = { strokes: room.strokes || [], elements: room.elements || [], codeDocs: room.codeDocs || [] };
@@ -475,7 +521,7 @@ const actions = {
       manifest,
       strokes: changed.strokes || [], elements: changed.elements || [],
       codeDocs: changed.docs || [], chat: changed.chat || [],
-      peers: changed.peers || [], signals,
+      peers: changed.peers || [], signals, vchunks,
     };
   },
   async joinRoom(ctx) {
@@ -660,7 +706,7 @@ const actions = {
     await saveJson(entPath(room.code, 'presence', clientId), {
       clientId, name: s(ctx.body.name, 60) || 'Guest', color: color(ctx.body.color),
       x: num(ctx.body.x, -100, BOARD_W, -100), y: num(ctx.body.y, -100, BOARD_H, -100), at: now(),
-      voice: !!ctx.body.voice, muted: !!ctx.body.muted, speaking: !!ctx.body.speaking,
+      voice: !!ctx.body.voice, muted: !!ctx.body.muted, speaking: !!ctx.body.speaking, relay: !!ctx.body.relay,
       codeDocId: s(ctx.body.codeDocId, 64) || null,
       laser: ctx.body.laser && Number.isFinite(Number(ctx.body.laser.x))
         ? { x: num(ctx.body.laser.x, 0, BOARD_W, 0), y: num(ctx.body.laser.y, 0, BOARD_H, 0), at: now() } : null,
@@ -921,13 +967,27 @@ const actions = {
     }))).filter(Boolean);
     return { signals };
   },
+  // Relay-voice fallback chunk: short base64 Int16 PCM (12 kHz mono) sent
+  // only while a peer's WebRTC connection is not established, so voice
+  // still works on networks where peer-to-peer audio cannot connect.
+  async voiceChunk(ctx) {
+    const { room } = await requireAccess(ctx.body.code, ctx.email, 'view');
+    const from = s(ctx.body.from, 64);
+    const data = typeof ctx.body.data === 'string' ? ctx.body.data : '';
+    if (!from || !data || data.length > 60000) fail(400, 'from and data required');
+    const at = now();
+    const seq = Math.max(0, Math.min(1e9, Number(ctx.body.seq) || 0));
+    await saveJson(`${entPrefix(room.code, 'vchunks')}${safeId(from)}/${at}-${seq}.json`,
+      { from, seq, rate: 12000, data, at });
+    return { at };
+  },
 };
 
 function activePeers(data) {
   const t = now();
   const peers = data && data.peers && typeof data.peers === 'object' ? data.peers : {};
   return Object.values(peers)
-    .filter((p) => p && t - (Number(p.at) || 0) < 8000)
+    .filter((p) => p && t - (Number(p.at) || 0) < 20000)
     .map(({ email, ...peer }) => peer); // never expose peer emails
 }
 async function requireTeamRole(ctx, roles) {
