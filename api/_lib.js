@@ -1,0 +1,147 @@
+// ONESKETCH backend helpers — private Vercel Blob JSON storage, scrypt
+// password hashing, HMAC-signed httpOnly session cookie (os_session).
+// Patterns reused from SYLLABIXAI's api/_lib.js.
+//
+// Storage: when BLOB_READ_WRITE_TOKEN is set (auto-set in production by the
+// connected private Blob store) every record is one private JSON blob.
+// Without the token (local dev only) records live in an in-memory Map and
+// health honestly reports storage:'memory-dev'. Nothing is ever faked.
+import crypto from 'node:crypto';
+
+export const hasBlob = () => !!process.env.BLOB_READ_WRITE_TOKEN;
+export const storageMode = () => (hasBlob() ? 'blob' : 'memory-dev');
+export const uid = (email) =>
+  crypto.createHash('sha256').update(String(email).trim().toLowerCase()).digest('hex').slice(0, 32);
+const secret = () => process.env.SESSION_SECRET || process.env.BLOB_READ_WRITE_TOKEN || 'dev-only-change-me';
+
+// @vercel/blob is imported lazily so the memory-dev fallback (and local
+// tests) work even where the dependency is not installed. In production
+// Vercel installs it from package.json.
+let blobMod = null;
+async function blob() {
+  if (!blobMod) blobMod = await import('@vercel/blob');
+  return blobMod;
+}
+
+// ---- Passwords (scrypt, salt:hash) ----
+export function hashPw(pw, salt = crypto.randomBytes(16).toString('hex')) {
+  return salt + ':' + crypto.scryptSync(String(pw), salt, 32).toString('hex');
+}
+export function checkPw(pw, stored) {
+  if (!stored || !String(stored).includes(':')) return false;
+  const [salt, h] = String(stored).split(':');
+  const calc = crypto.scryptSync(String(pw), salt, 32).toString('hex');
+  return h.length === calc.length && crypto.timingSafeEqual(Buffer.from(h), Buffer.from(calc));
+}
+
+// ---- Session cookie: base64url(json).hmac, httpOnly ----
+export function signSession(email) {
+  const payload = Buffer.from(JSON.stringify({ e: email, exp: Date.now() + 30 * 864e5 })).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret()).update(payload).digest('base64url');
+  return payload + '.' + sig;
+}
+export function sessionEmail(req) {
+  const cookieHeader = (req.headers && req.headers.cookie) || '';
+  const m = cookieHeader.match(/(?:^|;\s*)os_session=([^;]+)/);
+  if (!m) return null;
+  let raw;
+  try { raw = decodeURIComponent(m[1]); } catch { return null; }
+  const [payload, sig] = raw.split('.');
+  if (!payload || !sig) return null;
+  const expect = crypto.createHmac('sha256', secret()).update(payload).digest('base64url');
+  if (sig.length !== expect.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expect))) return null;
+  try {
+    const d = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    return d.exp > Date.now() && d.e ? String(d.e).toLowerCase() : null;
+  } catch { return null; }
+}
+export const cookie = (val, maxAge = 30 * 86400) =>
+  `os_session=${encodeURIComponent(val)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+export const clearCookie = () => cookie('', 0);
+
+// ---- Generic private JSON records (Blob in prod, memory in dev) ----
+const mem = (globalThis.__onesketchMem ||= new Map());
+const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
+
+export async function loadJson(pathname) {
+  if (!hasBlob()) return mem.has(pathname) ? clone(mem.get(pathname)) : null;
+  try {
+    const { get } = await blob();
+    const r = await get(pathname, { access: 'private', useCache: false });
+    if (!r || !r.stream) return null;
+    return JSON.parse(await new Response(r.stream).text());
+  } catch { return null; }
+}
+export async function saveJson(pathname, obj) {
+  if (!hasBlob()) { mem.set(pathname, clone(obj)); return; }
+  const { put } = await blob();
+  await put(pathname, JSON.stringify(obj), {
+    access: 'private', contentType: 'application/json', addRandomSuffix: false, allowOverwrite: true,
+  });
+}
+export async function deleteJson(pathname) {
+  if (!pathname) return;
+  if (!hasBlob()) { mem.delete(pathname); return; }
+  try { const { del } = await blob(); await del(pathname); } catch {}
+}
+// Delete every record under a prefix (e.g. all snapshots of a room).
+export async function deleteJsonPrefix(prefix) {
+  if (!hasBlob()) {
+    for (const k of [...mem.keys()]) if (k.startsWith(prefix)) mem.delete(k);
+    return;
+  }
+  try {
+    const { list, del } = await blob();
+    let cursor;
+    do {
+      const r = await list({ prefix, limit: 1000, cursor });
+      const paths = (r.blobs || []).map((b) => b.pathname);
+      if (paths.length) await del(paths);
+      cursor = r.hasMore ? r.cursor : undefined;
+    } while (cursor);
+  } catch {}
+}
+
+// ---- HTTP helpers (work with Vercel req/res and plain node:http) ----
+export function json(res, code, obj) {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  } catch {}
+  if (typeof res.status === 'function' && typeof res.json === 'function') {
+    return res.status(code).json(obj);
+  }
+  res.statusCode = code;
+  res.end(JSON.stringify(obj));
+}
+export async function readBody(req) {
+  if (req.body && typeof req.body === 'object') return req.body;
+  if (typeof req.body === 'string') {
+    try { return JSON.parse(req.body || '{}'); } catch { return {}; }
+  }
+  const chunks = [];
+  let total = 0;
+  for await (const c of req) {
+    total += c.length;
+    if (total > 12 * 1024 * 1024) {
+      const e = new Error('Request body too large');
+      e.status = 413;
+      throw e;
+    }
+    chunks.push(c);
+  }
+  const t = Buffer.concat(chunks).toString('utf8');
+  try { return JSON.parse(t || '{}'); } catch { return {}; }
+}
+
+// ---- IDs / codes ----
+// Unambiguous alphabet: no 0/O, 1/I/L.
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export function randCode(len = 6) {
+  const bytes = crypto.randomBytes(len);
+  let out = '';
+  for (let i = 0; i < len; i++) out += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
+  return out;
+}
+export const newId = (prefix = 'id') =>
+  prefix + '_' + Date.now().toString(36) + crypto.randomBytes(6).toString('hex');
