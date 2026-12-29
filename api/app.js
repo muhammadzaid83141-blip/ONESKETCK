@@ -9,7 +9,7 @@ import {
   storageMode, uid, hashPw, checkPw, signSession, sessionEmail, cookie,
   clearCookie, loadJson, saveJson, deleteJson, deleteJsonPrefix,
   json, readBody, randCode, newId, hasGoogle, googleRedirectUri, listJson,
-  signValue, verifyValue,
+  signValue, verifyValue, loadJsonMany,
 } from './_lib.js';
 
 // ---- limits ----
@@ -115,11 +115,8 @@ const entPath = (code, kind, id) => `${entPrefix(code, kind)}${safeId(id)}.json`
 const idFromPath = (pathname) => pathname.split('/').pop().replace(/\.json$/, '');
 async function loadEntities(code, kind) {
   const list = await listJson(entPrefix(code, kind));
-  const items = await Promise.all(list.map(async (b) => {
-    const v = await loadJson(b.pathname);
-    return v ? { ...v, _ts: b.uploadedAt } : null;
-  }));
-  return items.filter(Boolean);
+  const vals = await loadJsonMany(list.map((b) => b.pathname));
+  return vals.map((v, i) => (v ? { ...v, _ts: list[i].uploadedAt } : null)).filter(Boolean);
 }
 const stripTs = ({ _ts, ...rest }) => rest;
 // Board = legacy arrays inside the room record (pre-fix rooms, imports,
@@ -448,7 +445,8 @@ const actions = {
           ? { x: num(b.laser.x, 0, BOARD_W, 0), y: num(b.laser.y, 0, BOARD_H, 0), at: now() } : null,
       }));
     }
-    // ONE blob list for every entity in the room (was 7 lists = slow poll)
+    if (writes.length) await Promise.all(writes); // presence must land before peers are read
+    // ONE index list for every entity in the room (was 7 lists = slow poll)
     const all = await listJson(`e/${room.code}/`);
     const byKind = { strokes: [], elements: [], docs: [], chat: [], presence: [] };
     const sigList = [];
@@ -464,46 +462,50 @@ const actions = {
     }
     const changed = {};
     const manifest = {};
-    await Promise.all(Object.keys(byKind).map(async (kind) => {
+    // Collect everything this poll needs, then fetch it in ONE batched
+    // HMGET (one Redis round trip) instead of one pipeline per kind.
+    const jobs = []; // {path, kind, ts}
+    for (const kind of Object.keys(byKind)) {
       const list = byKind[kind];
       manifest[kind] = list.map((x) => idFromPath(x.pathname));
       if (kind === 'presence') {
-        const peers = await Promise.all(list.map((x) => loadJson(x.pathname)));
-        changed.peers = peers.filter((peer) => peer && now() - (Number(peer.at) || 0) < 20000);
-        return;
+        for (const x of list) jobs.push({ path: x.pathname, kind: 'peers', ts: x.uploadedAt });
+      } else {
+        const from = Number(since[kind]) || 0;
+        for (const x of list.filter((y) => y.uploadedAt > from).slice(-300)) {
+          jobs.push({ path: x.pathname, kind, ts: x.uploadedAt });
+        }
       }
-      const from = Number(since[kind]) || 0;
-      const fresh = list.filter((x) => x.uploadedAt > from).slice(-300);
-      const items = await Promise.all(fresh.map(async (x) => {
-        const v = await loadJson(x.pathname);
-        return v ? { ...v, _ts: x.uploadedAt } : null;
-      }));
-      changed[kind] = items.filter(Boolean);
-    }));
-    // voice signals addressed to me, newer than my cursor
+    }
     const voiceAfter = Number(b.voiceAfter) || 0;
-    const sigFresh = sigList
-      .map((x) => ({ ...x, at: Number(idFromPath(x.pathname).split('-')[0]) || x.uploadedAt }))
-      .filter((x) => x.at > voiceAfter && now() - x.at <= 90000)
-      .sort((a, z) => a.at - z.at).slice(-100);
-    const signals = (await Promise.all(sigFresh.map(async (x) => {
-      const v = await loadJson(x.pathname);
-      return v ? { ...v, at: x.at } : null;
-    }))).filter(Boolean);
-    // relay-voice audio chunks (fallback when WebRTC cannot connect):
-    // only for clients currently in voice, newer than their cursor, not own.
-    let vchunks = [];
+    for (const x of sigList
+      .map((y) => ({ ...y, at: Number(idFromPath(y.pathname).split('-')[0]) || y.uploadedAt }))
+      .filter((y) => y.at > voiceAfter && now() - y.at <= 90000)
+      .sort((a, z) => a.at - z.at).slice(-100)) {
+      jobs.push({ path: x.pathname, kind: 'signals', ts: x.at });
+    }
     if (b.voice) {
       const chunkAfter = Number(b.vchunkAfter) || 0;
-      const fresh = chunkList
-        .map((x) => ({ ...x, at: Number(idFromPath(x.pathname).split('-')[0]) || x.uploadedAt, from: x.pathname.split('/')[3] }))
-        .filter((x) => x.at > chunkAfter && now() - x.at <= 30000 && x.from !== safeId(clientId))
-        .sort((a, z) => a.at - z.at).slice(-24);
-      vchunks = (await Promise.all(fresh.map(async (x) => {
-        const v = await loadJson(x.pathname);
-        return v ? { ...v, at: x.at } : null;
-      }))).filter(Boolean);
+      for (const x of chunkList
+        .map((y) => ({ ...y, at: Number(idFromPath(y.pathname).split('-')[0]) || y.uploadedAt, from: y.pathname.split('/')[3] }))
+        .filter((y) => y.at > chunkAfter && now() - y.at <= 30000 && y.from !== safeId(clientId))
+        .sort((a, z) => a.at - z.at).slice(-24)) {
+        jobs.push({ path: x.pathname, kind: 'vchunks', ts: x.at });
+      }
     }
+    const vals = jobs.length ? await loadJsonMany(jobs.map((j) => j.path)) : [];
+    const signals = [];
+    let vchunks = [];
+    changed.peers = [];
+    jobs.forEach((job, i) => {
+      const v = vals[i];
+      if (!v) return;
+      if (job.kind === 'peers') {
+        if (now() - (Number(v.at) || 0) < 20000) changed.peers.push(v);
+      } else if (job.kind === 'signals') signals.push({ ...v, at: job.ts });
+      else if (job.kind === 'vchunks') vchunks.push({ ...v, at: job.ts });
+      else (changed[job.kind] ||= []).push({ ...v, _ts: job.ts });
+    });
     // legacy arrays (old rooms / imports / restores): send when room record
     // changed since client's legacy cursor; ids always in manifest.
     const legacy = { strokes: room.strokes || [], elements: room.elements || [], codeDocs: room.codeDocs || [] };
@@ -961,10 +963,8 @@ const actions = {
       .map((x) => ({ ...x, at: Number(idFromPath(x.pathname).split('-')[0]) || x.uploadedAt }))
       .filter((x) => x.at > after && now() - x.at <= 90000)
       .sort((a, z) => a.at - z.at).slice(-100);
-    const signals = (await Promise.all(fresh.map(async (x) => {
-      const v = await loadJson(x.pathname);
-      return v ? { ...v, at: x.at } : null;
-    }))).filter(Boolean);
+    const vals = await loadJsonMany(fresh.map((x) => x.pathname));
+    const signals = vals.map((v, i) => (v ? { ...v, at: fresh[i].at } : null)).filter(Boolean);
     return { signals };
   },
   // Relay-voice fallback chunk: short base64 Int16 PCM (12 kHz mono) sent

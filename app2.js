@@ -289,7 +289,8 @@ function bindBoardPointer(){
   });
   board.addEventListener("pointermove",e=>{
     if(!R)return;const p=boardPoint(e);
-    if(Math.abs(p.x-R.cursor.x)>2||Math.abs(p.y-R.cursor.y)>2)R.presenceDirty=true;
+    if((Math.abs(p.x-R.cursor.x)>2||Math.abs(p.y-R.cursor.y)>2)
+      &&Date.now()-(R._cursorPresenceAt||0)>1200){R.presenceDirty=true;R._cursorPresenceAt=Date.now()}
     R.cursor=p;
     if(R.tool==="laser"&&R.laser){
       R.laser={x:Math.round(p.x),y:Math.round(p.y)};R.presenceDirty=true;showLaser(R.laser,myColor,myName);

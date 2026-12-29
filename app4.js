@@ -41,8 +41,9 @@ async function runSync(force){
     if(R===room){
       room.syncBusy=false;
       clearTimeout(room.syncTimer);
-      const delay=document.hidden?6000:room.syncFails?Math.min(6000,1200*room.syncFails)
-        :room.voice.on?500:900;
+      const idleFor=Date.now()-(room.lastChangeAt||0);
+      const delay=document.hidden?10000:room.syncFails?Math.min(8000,1500*room.syncFails)
+        :room.voice.on?600:(idleFor>25000&&!room.presenceDirty?2800:1200);
       room.syncTimer=setTimeout(()=>runSync(),delay);
       if(room.syncQueued){room.syncQueued=false;setTimeout(()=>syncNow(),60)}
     }
@@ -66,6 +67,9 @@ function mergeById(local,incoming,manifestIds,pending){
 }
 function applySync(d,force){
   const room=R;if(!room)return;
+  if((d.strokes&&d.strokes.length)||(d.elements&&d.elements.length)||(d.chat&&d.chat.length)
+    ||(d.codeDocs&&d.codeDocs.length)||(d.signals&&d.signals.length)||(d.vchunks&&d.vchunks.length))
+    room.lastChangeAt=Date.now();
   room.room=d.room||room.room;room.role=d.role||room.role;
   const wasEdit=room.canEdit;room.canEdit=!!d.canEdit;
   const rn=$("#rname");if(rn&&rn.textContent!==(room.room.name||""))rn.textContent=room.room.name||"Untitled board";
