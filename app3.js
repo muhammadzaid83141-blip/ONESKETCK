@@ -56,54 +56,78 @@ function panelShell(host,cls,title,body){
 }
 function renderToolsPanel(host){
   const toolBtn=(id,ic,label)=>'<button class="tool'+((R.tool===id||R.place===id)?" active":"")+'" data-tool="'+id+'"><span class="ic">'+ic+"</span>"+label+"</button>";
-  panelShell(host,"tools-panel","Tools",
-    '<div class="toolgroup">Draw</div><div class="toolgrid">'
-    +toolBtn("move","✋","Move")+toolBtn("pen","✏️","Pen")+toolBtn("highlighter","🖍️","Highlighter")+toolBtn("eraser","🧽","Eraser")+"</div>"
-    +'<div class="swatches" id="pencolors">'+["#3c3663","#5b7fd9","#7a5fd0","#e05a8a","#2e9e6b","#e8912d","#d6455a","#2aa5b8"].map(c=>
+  panelShell(host,"tools-panel","+ More tools",
+    '<p class="muted small" style="margin-top:0">Main tools are on the front bar. Everything else lives here.</p>'
+    +'<div class="toolgroup">Draw more</div><div class="toolgrid">'
+    +toolBtn("highlighter","🖍️","Highlighter")+toolBtn("spray","💨","Spray")+toolBtn("laser","🔴","Laser pointer")+"</div>"
+    +'<div class="swatches" id="pencolors">'+["#3c3663","#5b7fd9","#7a5fd0","#e05a8a","#2e9e6b","#e8912d","#d6455a","#2aa5b8","#111111","#ffffff"].map(c=>
       '<button class="swatch'+(R.penColor===c?" sel":"")+'" data-pc="'+c+'" style="background:'+c+'" aria-label="pen colour"></button>').join("")+"</div>"
-    +'<label class="lbl">Size <span id="pensizeval">'+R.penSize+'</span></label><input class="field" id="pensize" type="range" min="2" max="16" value="'+R.penSize+'">'
+    +'<label class="lbl">Size <span id="pensizeval">'+R.penSize+'</span></label><input class="field" id="pensize" type="range" min="2" max="20" value="'+R.penSize+'">'
     +'<div class="toolgroup">Write — tap board to place</div><div class="toolgrid">'
-    +toolBtn("text","T","Text")+toolBtn("sticky","🗒️","Sticky")+toolBtn("checklist","☑️","Checklist")
-    +toolBtn("table","▦","Table")+toolBtn("codeblock","</>","Code block")+"</div>"
+    +toolBtn("checklist","☑️","Checklist")+toolBtn("table","▦","Table")+toolBtn("codeblock","</>","Code block")+"</div>"
     +'<div class="swatches" id="elcolors">'+STICKY.map(c=>'<button class="swatch'+(R.elColor===c?" sel":"")+'" data-ec="'+c+'" style="background:'+c+'" aria-label="note colour"></button>').join("")+"</div>"
-    +'<div class="toolgroup">Map</div><div class="toolgrid">'
-    +toolBtn("node","◯","Mind node")+toolBtn("shape:box","▭","Box")+toolBtn("shape:circle","●","Circle")
+    +'<div class="toolgroup">Map &amp; shapes</div><div class="toolgrid">'
+    +toolBtn("node","◯","Mind node")+toolBtn("shape:circle","●","Circle")
     +toolBtn("shape:diamond","◆","Diamond")+toolBtn("shape:triangle","▲","Triangle")
-    +toolBtn("arrow","➜","Arrow")+toolBtn("line","—","Line")+"</div>"
+    +toolBtn("line","—","Line")+"</div>"
+    +'<div class="toolgroup">Image</div><div class="toolgrid">'
+    +'<button class="tool" id="t-image">🖼️ Upload image</button>'
+    +'<input type="file" id="t-imagefile" accept="image/png,image/jpeg,image/webp" hidden></div>'
     +'<div class="toolgroup">Stickers</div><div class="toolgrid sticker-row">'
     +["⭐","❤️","🔥","💡","🎉","👍","🚀","😀","📌","✅"].map(s=>'<button data-tool="sticker:'+s+'">'+s+"</button>").join("")+"</div>"
     +'<div class="toolgroup">Templates</div><div class="toolgrid">'
     +[["mindmap","Mind map"],["kanban","Kanban"],["flowchart","Flowchart"],["swot","SWOT"],["planner","Weekly planner"],["brainstorm","Brainstorm"]]
-      .map(t=>'<button class="tool" data-template="'+t[0]+'">'+t[1]+"</button>").join("")+"</div>"
+      .map(x=>'<button class="tool" data-template="'+x[0]+'">'+x[1]+"</button>").join("")+"</div>"
     +'<div class="toolgroup">Board</div><div class="toolgrid">'
-    +'<button class="tool" id="t-undo">↩ Undo my stroke</button>'
     +'<button class="tool" id="t-clear">🧹 Clear board</button>'
     +'<button class="tool" id="t-png">⬇ Download PNG</button></div>'
     +'<p class="muted small">Tip: double-tap any element to edit it. Drag the ⤡ corner to resize.</p>');
-  host.querySelectorAll("[data-tool]").forEach(b=>b.onclick=()=>{
-    const t=b.dataset.tool;
-    if(["move","pen","highlighter","eraser"].includes(t)){R.tool=t;R.place=null}
-    else{R.place=t;R.tool="place";toast("Now tap the board to place it.")}
-    renderToolsPanel(host);
-  });
-  host.querySelectorAll("[data-pc]").forEach(b=>b.onclick=()=>{R.penColor=b.dataset.pc;if(R.tool==="move")R.tool="pen";renderToolsPanel(host)});
+  host.querySelectorAll("[data-tool]").forEach(b=>b.onclick=()=>{setTool(b.dataset.tool);openPanel(null)});
+  host.querySelectorAll("[data-pc]").forEach(b=>b.onclick=()=>{R.penColor=b.dataset.pc;
+    if(!DRAW_TOOLS.includes(R.tool))R.tool="pen";R.place=null;refreshMainbar();renderToolsPanel(host)});
   host.querySelectorAll("[data-ec]").forEach(b=>b.onclick=()=>{R.elColor=b.dataset.ec;renderToolsPanel(host)});
-  $("#pensize").oninput=e=>{R.penSize=+e.target.value;$("#pensizeval").textContent=R.penSize};
+  $("#pensize").oninput=e=>{R.penSize=+e.target.value;$("#pensizeval").textContent=R.penSize;refreshMainbar()};
   host.querySelectorAll("[data-template]").forEach(b=>b.onclick=async()=>{
     const els=templateElements(b.dataset.template);
+    els.forEach(el=>R.pending[el.id]=Date.now());
     R.board.elements.push(...els);renderElements();renderWires();openPanel(null);
-    try{const d=await api("bulkElements",{code:R.code,elements:els});if(d.version)R.version=d.version;toast("Template added.","ok")}
-    catch(e){toast(e.message,"err")}
+    try{await api("bulkElements",{code:R.code,elements:els});toast("Template added.","ok")}
+    catch(e){toast(e.message,"err")}finally{els.forEach(el=>delete R.pending[el.id])}
   });
-  $("#t-undo").onclick=async()=>{
-    try{await api("undoStroke",{code:R.code,clientId});
-      for(let i=R.board.strokes.length-1;i>=0;i--)if(R.board.strokes[i].clientId===clientId){R.board.strokes.splice(i,1);break}
-      redrawStrokes()}catch(e){toast(e.message,"err")}};
+  $("#t-image").onclick=()=>$("#t-imagefile").click();
+  $("#t-imagefile").onchange=async e=>{
+    const f=e.target.files[0];if(!f)return;
+    try{
+      const src=await compressImage(f);
+      const el=defaultElement("image",{x:BW/2,y:BH/2},{src});
+      R.pending[el.id]=Date.now();R.board.elements.push(el);R.selected=el.id;
+      renderElements();renderWires();openPanel(null);
+      await api("upsertElement",{code:R.code,element:el});delete R.pending[el.id];
+      toast("Image added 🖼️","ok");
+    }catch(err){toast("Image failed: "+err.message,"err")}
+  };
   $("#t-clear").onclick=async()=>{
     if(!confirm("Clear all drawings and elements for everyone?"))return;
     try{await api("clearBoard",{code:R.code});R.board.strokes=[];R.board.elements=[];R.selected=null;
       redrawStrokes();renderElements();renderWires();toast("Board cleared.","ok")}catch(e){toast(e.message,"err")}};
   $("#t-png").onclick=()=>exportPNG();
+}
+function compressImage(file){
+  return new Promise((resolve,reject)=>{
+    const url=URL.createObjectURL(file),img=new Image();
+    img.onload=()=>{
+      URL.revokeObjectURL(url);
+      const scale=Math.min(1,900/Math.max(img.width,img.height));
+      const c=document.createElement("canvas");
+      c.width=Math.max(1,Math.round(img.width*scale));c.height=Math.max(1,Math.round(img.height*scale));
+      c.getContext("2d").drawImage(img,0,0,c.width,c.height);
+      let out=c.toDataURL("image/jpeg",.82);
+      if(out.length>420000)out=c.toDataURL("image/jpeg",.6);
+      if(out.length>440000)reject(new Error("image too large"));else resolve(out);
+    };
+    img.onerror=()=>{URL.revokeObjectURL(url);reject(new Error("could not read image"))};
+    img.src=url;
+  });
 }
 function renderSettingsPanel(host){
   const isOwner=user&&R.room.ownerEmail===user.email;
@@ -140,7 +164,9 @@ function renderChatPanel(host){
   renderChatMsgs();
   $("#chatform").onsubmit=async e=>{e.preventDefault();
     const input=$("#chatinput"),text=input.value.trim();if(!text)return;input.value="";
-    try{await api("sendMessage",{code:R.code,clientId,name:myName,color:myColor,text});pollChat()}
+    const msg={id:uid(),name:myName,color:myColor,text,at:Date.now(),clientId};
+    R.chat.push(msg);renderChatMsgs();
+    try{await api("sendMessage",{code:R.code,id:msg.id,clientId,name:myName,color:myColor,text});syncNow()}
     catch(err){toast(err.message,"err");input.value=text}};
   $("#chatinput").focus();
 }
@@ -156,18 +182,7 @@ function updateChatBadge(){
   const b=$("#fab-chat");if(!b||!R)return;
   b.innerHTML="💬"+(R.unread?'<span class="bdg">'+(R.unread>9?"9+":R.unread)+"</span>":"");
 }
-async function pollChat(first){
-  if(!R)return;
-  try{
-    const d=await api("getChat",{code:R.code,after:R.chatAfter});
-    const msgs=d.messages||[];
-    if(msgs.length){
-      R.chat.push(...msgs);R.chatAfter=Math.max(R.chatAfter,...msgs.map(m=>m.at||0));
-      if(R.panel==="chat")renderChatMsgs();
-      else if(!first){R.unread+=msgs.filter(m=>m.clientId!==clientId).length;updateChatBadge()}
-    }
-  }catch(e){/* silent poll */}
-}
+async function pollChat(){/* chat arrives via sync loop */}
 /* save / export */
 function renderSavePanel(host){
   panelShell(host,"side-panel","Save & export 💾",
@@ -189,7 +204,7 @@ function renderSavePanel(host){
         +"</div>").join(""):'<div class="empty">No saved versions yet.</div>';
       list.querySelectorAll("[data-restore]").forEach(b=>b.onclick=async()=>{
         if(!confirm("Restore this version? Current board will be replaced."))return;
-        try{await api("restoreSnapshot",{code:R.code,id:b.dataset.restore});R.version=0;await pollRoom(true);toast("Version restored.","ok")}
+        try{await api("restoreSnapshot",{code:R.code,id:b.dataset.restore});R.since={strokes:0,elements:0,docs:0,chat:R.since.chat,legacy:0};await syncNow(true);toast("Version restored.","ok")}
         catch(e){toast(e.message,"err")}});
       list.querySelectorAll("[data-delsnap]").forEach(b=>b.onclick=async()=>{
         try{await api("deleteSnapshot",{code:R.code,id:b.dataset.delsnap});loadSnaps()}catch(e){toast(e.message,"err")}});
@@ -221,7 +236,10 @@ function wrapText(ctx,text,x,y,maxW,lineH,maxLines){
   if(line&&lines<maxLines)ctx.fillText(line,x,y);
   return y+lineH;
 }
+const exportImages={};
 function renderBoardCanvas(){
+  R.board.elements.filter(e=>e.type==="image"&&e.src&&!exportImages[e.id]).forEach(e=>{
+    const im=new Image();im.src=e.src;exportImages[e.id]=im});
   const c=document.createElement("canvas");c.width=BW;c.height=BH;const ctx=c.getContext("2d");
   const g=ctx.createLinearGradient(0,0,BW,BH);g.addColorStop(0,"#eef7fd");g.addColorStop(1,"#f1ebff");
   ctx.fillStyle=g;ctx.fillRect(0,0,BW,BH);
@@ -266,6 +284,8 @@ function renderBoardCanvas(){
       else rr(el.x,el.y,w,h,16);
       ctx.fill();ctx.fillStyle="#33305c";ctx.font="700 20px system-ui,sans-serif";ctx.textAlign="center";
       wrapText(ctx,el.text,el.x+w/2,el.y+h/2-13,w-50,26,3);ctx.textAlign="left"}
+    else if(el.type==="image"){const im=exportImages[el.id];if(im&&im.complete)ctx.drawImage(im,el.x,el.y,w,h);
+      else{ctx.fillStyle="#e6defc";rr(el.x,el.y,w,h,12);ctx.fill();ctx.fillStyle="#4c4775";ctx.fillText("🖼️ Image",el.x+16,el.y+16)}}
     else if(el.type==="sticker"){ctx.font=Math.min(w,h)*.8+"px system-ui";ctx.textAlign="center";
       ctx.fillText(el.text||"⭐",el.x+w/2,el.y+8);ctx.textAlign="left"}
     else if(el.type==="checklist"){ctx.fillStyle="rgba(255,255,255,.92)";rr(el.x,el.y,w,h,14);ctx.fill();

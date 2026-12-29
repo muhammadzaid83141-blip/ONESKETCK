@@ -24,15 +24,14 @@ async function viewRoom(code){
      tool:"move",place:null,penColor:"#3c3663",penSize:5,elColor:STICKY[0],
      selected:null,drawing:null,dragging:null,editing:false,dirty:false,
      peers:[],cursor:{x:-100,y:-100},timers:[],panel:null,chatAfter:0,chat:[],unread:0,
-     codeDocId:null,voice:{on:false,muted:false,stream:null,pcs:{},audios:{},after:0,speaking:false},
+     since:{strokes:0,elements:0,docs:0,chat:0,legacy:0},syncTimer:null,syncBusy:false,syncFails:0,
+     presenceDirty:true,lastPresenceAt:0,pending:{},laser:null,codeDirty:false,
+     codeDocId:null,voice:{on:false,muted:false,stream:null,pcs:{},audios:{},after:0,speaking:false,level:0,status:{},seenAt:{}},
      scale:0.5,teams:[]};
   R.board.strokes=R.board.strokes||[];R.board.elements=R.board.elements||[];R.board.codeDocs=R.board.codeDocs||[];
   renderRoomShell();fitBoard();redrawStrokes();renderElements();renderWires();
   window.addEventListener("resize",fitBoard);
-  R.timers.push(setInterval(pollRoom,1500));
-  R.timers.push(setInterval(heartbeat,2000));
-  R.timers.push(setInterval(pollChat,2000));
-  heartbeat();pollChat(true);
+  startSync();
   if(user)api("listTeams",{}).then(t=>{if(R)R.teams=t.teams||[]}).catch(()=>{});
 }
 function renderRoomShell(){
@@ -49,7 +48,7 @@ function renderRoomShell(){
     +'<div class="board" id="board"><canvas class="strokes" id="strokes" width="'+BW+'" height="'+BH+'"></canvas>'
     +'<svg class="wires" id="wires" viewBox="0 0 '+BW+" "+BH+'"></svg>'
     +'<div class="els" id="els"></div><div class="cursors" id="cursors"></div></div>'
-    +(can?'<button class="fab tools-fab" id="toolsbtn">+ Tools</button>':"")
+    +(can?mainToolbarHTML():"")
     +'<div class="side-fabs">'
     +'<button class="fab" id="fab-chat" title="Chat">💬</button>'
     +'<button class="fab" id="fab-voice" title="Voice">🎙️</button>'
@@ -60,12 +59,57 @@ function renderRoomShell(){
   $("#copycode").onclick=()=>copyText(R.code,"Room code");
   $("#fsbtn").onclick=toggleFullscreen;
   $("#settingsbtn").onclick=()=>openPanel(R.panel==="settings"?null:"settings");
-  const tb=$("#toolsbtn");if(tb)tb.onclick=()=>openPanel(R.panel==="tools"?null:"tools");
+  bindMainToolbar();
   $("#fab-chat").onclick=()=>openPanel(R.panel==="chat"?null:"chat");
   $("#fab-voice").onclick=()=>openPanel(R.panel==="voice"?null:"voice");
   const fc=$("#fab-code");if(fc)fc.onclick=()=>openPanel(R.panel==="code"?null:"code");
   $("#fab-save").onclick=()=>openPanel(R.panel==="save"?null:"save");
   bindBoardPointer();renderPresence();
+}
+/* Main tools always at front; secondary tools hidden inside + button */
+const MAIN_TOOLS=[
+  ["move","✋","Move"],["pen","✏️","Pen"],["pencil","✎","Pencil"],["marker","🖍️","Marker"],
+  ["brush","🖌️","Brush"],["eraser","🧽","Eraser"],["text","T","Text"],["sticky","🗒️","Sticky"],
+  ["shape:box","▭","Shape"],["arrow","➜","Arrow"]];
+const DRAW_TOOLS=["pen","pencil","marker","brush","spray","highlighter","eraser"];
+function mainToolbarHTML(){
+  return '<div class="mainbar glass" id="mainbar" role="toolbar" aria-label="Main tools">'
+    +MAIN_TOOLS.map(([id,ic,label])=>'<button class="mt'+((R.tool===id||R.place===id)?" active":"")+'" data-mt="'+id+'" title="'+label+'" aria-label="'+label+'"><span>'+ic+'</span><small>'+label+'</small></button>').join("")
+    +'<span class="mt-sep"></span>'
+    +["#3c3663","#d6455a","#2e9e6b","#5b7fd9","#e8912d"].map(c=>'<button class="mt-color'+(R.penColor===c?" sel":"")+'" data-mc="'+c+'" style="background:'+c+'" aria-label="colour"></button>').join("")
+    +'<button class="mt" id="mt-size" title="Size"><span>●</span><small id="mt-sizeval">'+R.penSize+'</small></button>'
+    +'<button class="mt" id="mt-undo" title="Undo my stroke"><span>↩</span><small>Undo</small></button>'
+    +'<button class="mt plus" id="toolsbtn" title="More tools"><span>+</span><small>More</small></button>'
+    +'</div>';
+}
+function refreshMainbar(){
+  const bar=$("#mainbar");if(!bar||!R)return;
+  bar.querySelectorAll("[data-mt]").forEach(b=>b.classList.toggle("active",R.tool===b.dataset.mt||R.place===b.dataset.mt));
+  bar.querySelectorAll("[data-mc]").forEach(b=>b.classList.toggle("sel",R.penColor===b.dataset.mc));
+  const sv=$("#mt-sizeval");if(sv)sv.textContent=R.penSize;
+}
+function setTool(id){
+  if(!R)return;
+  if(id==="move"||DRAW_TOOLS.includes(id)||id==="laser"){R.tool=id;R.place=null}
+  else{R.place=id;R.tool="place";toast("Now tap the board to place it.")}
+  refreshMainbar();
+  if(R.panel==="tools")renderToolsPanel($("#panelhost"));
+}
+function bindMainToolbar(){
+  const bar=$("#mainbar");if(!bar)return;
+  bar.querySelectorAll("[data-mt]").forEach(b=>b.onclick=()=>setTool(b.dataset.mt));
+  bar.querySelectorAll("[data-mc]").forEach(b=>b.onclick=()=>{
+    R.penColor=b.dataset.mc;if(!DRAW_TOOLS.includes(R.tool))R.tool="pen";R.place=null;refreshMainbar()});
+  const sz=$("#mt-size");if(sz)sz.onclick=()=>{
+    const sizes=[3,5,8,12,18];R.penSize=sizes[(sizes.indexOf(R.penSize)+1)%sizes.length]||5;refreshMainbar()};
+  const un=$("#mt-undo");if(un)un.onclick=undoMyStroke;
+  const tb=$("#toolsbtn");if(tb)tb.onclick=()=>openPanel(R.panel==="tools"?null:"tools");
+}
+async function undoMyStroke(){
+  if(!R)return;
+  try{const d=await api("undoStroke",{code:R.code,clientId});
+    if(d.removedId){R.board.strokes=R.board.strokes.filter(s=>s.id!==d.removedId);redrawStrokes()}
+  }catch(e){toast(e.message,"err")}
 }
 function toggleFullscreen(){
   const root=$("#roomroot");
@@ -89,10 +133,21 @@ function boardPoint(e){
 function drawStroke(ctx,s){
   const pts=s.points||[];if(!pts.length)return;
   ctx.save();ctx.lineCap="round";ctx.lineJoin="round";
-  if(s.tool==="eraser"){ctx.globalCompositeOperation="destination-out";ctx.strokeStyle="rgba(0,0,0,1)";ctx.globalAlpha=1}
-  else if(s.tool==="highlighter"){ctx.globalCompositeOperation="source-over";ctx.strokeStyle=s.color;ctx.globalAlpha=.38}
-  else{ctx.globalCompositeOperation="source-over";ctx.strokeStyle=s.color;ctx.globalAlpha=1}
-  ctx.lineWidth=s.tool==="highlighter"?(s.size||5)*4:(s.size||5);
+  ctx.globalCompositeOperation="source-over";ctx.strokeStyle=s.color;ctx.globalAlpha=1;
+  if(s.tool==="eraser"){ctx.globalCompositeOperation="destination-out";ctx.strokeStyle="rgba(0,0,0,1)"}
+  else if(s.tool==="highlighter"||s.tool==="marker")ctx.globalAlpha=.42;
+  else if(s.tool==="pencil")ctx.globalAlpha=.72;
+  else if(s.tool==="brush")ctx.globalAlpha=.92;
+  const base=s.size||5;
+  ctx.lineWidth=s.tool==="highlighter"||s.tool==="marker"?base*4
+    :s.tool==="pencil"?Math.max(1.4,base*.55)
+    :s.tool==="brush"?base*2.2:base;
+  if(s.tool==="spray"){
+    ctx.fillStyle=s.color;ctx.globalAlpha=.55;
+    pts.forEach(pt=>{for(let i=0;i<14;i++){const a=Math.random()*6.283,r=Math.random()*base*2.4;
+      ctx.fillRect(pt[0]+Math.cos(a)*r,pt[1]+Math.sin(a)*r,2.2,2.2)}});
+    ctx.restore();return;
+  }
   ctx.beginPath();ctx.moveTo(pts[0][0],pts[0][1]);
   if(pts.length===1)ctx.lineTo(pts[0][0]+.1,pts[0][1]+.1);
   for(let i=1;i<pts.length;i++)ctx.lineTo(pts[i][0],pts[i][1]);
@@ -129,6 +184,7 @@ function elementHTML(el){
   else if(el.type==="table"){
     inner="<table>"+(el.rows||[]).map((row,ri)=>"<tr>"+row.map(cell=>"<td>"+esc(cell)+"</td>").join("")+"</tr>").join("")+"</table>";
   }
+  else if(el.type==="image")inner=el.src?'<img src="'+el.src+'" alt="Shared image" draggable="false" style="width:100%;height:100%;object-fit:contain;border-radius:12px;pointer-events:none">':"🖼️";
   else if(el.type==="codeblock"){
     inner='<span class="clang">'+esc(el.lang||"code")+"</span>"+esc(el.text||"");
   }
@@ -169,9 +225,9 @@ function renderWires(){
   svg.innerHTML=h;
 }
 async function saveElement(el){
-  if(!R||!R.canEdit)return;R.dirty=true;
-  try{const d=await api("upsertElement",{code:R.code,element:el});if(d.version)R.version=d.version}
-  catch(e){toast(e.message,"err")}finally{R.dirty=false}
+  if(!R||!R.canEdit)return;R.pending[el.id]=Date.now();
+  try{await api("upsertElement",{code:R.code,element:el})}
+  catch(e){toast(e.message,"err")}finally{delete R.pending[el.id]}
 }
 function selectElement(id){R.selected=id;renderElements();renderWires()}
 function renderSelBar(){
@@ -217,9 +273,14 @@ function bindBoardPointer(){
   board.addEventListener("pointerdown",e=>{
     if(!R)return;const p=boardPoint(e);R.cursor=p;
     if(!R.canEdit)return;
-    if(R.tool==="pen"||R.tool==="highlighter"||R.tool==="eraser"){
+    if(R.tool==="laser"){
+      R.laser={x:Math.round(p.x),y:Math.round(p.y)};R.presenceDirty=true;showLaser(R.laser,myColor,myName);
+      board.setPointerCapture(e.pointerId);e.preventDefault();
+    }else if(DRAW_TOOLS.includes(R.tool)){
       R.drawing={id:uid(),clientId,color:R.penColor,size:R.tool==="eraser"?Math.max(18,R.penSize*4):R.penSize,tool:R.tool,points:[[Math.round(p.x),Math.round(p.y)]]};
-      board.setPointerCapture(e.pointerId);redrawStrokes();e.preventDefault();
+      board.setPointerCapture(e.pointerId);
+      const ctx=$("#strokes").getContext("2d");drawStroke(ctx,R.drawing);
+      e.preventDefault();
     }else if(R.place){
       placeElement(R.place,p);e.preventDefault();
     }else if(e.target===board||e.target.id==="strokes"||e.target.id==="wires"||e.target.id==="els"){
@@ -227,15 +288,21 @@ function bindBoardPointer(){
     }
   });
   board.addEventListener("pointermove",e=>{
-    if(!R)return;const p=boardPoint(e);R.cursor=p;
-    const now=Date.now();
-    if(now-lastCursorSend>350){lastCursorSend=now;heartbeat()}
+    if(!R)return;const p=boardPoint(e);
+    if(Math.abs(p.x-R.cursor.x)>2||Math.abs(p.y-R.cursor.y)>2)R.presenceDirty=true;
+    R.cursor=p;
+    if(R.tool==="laser"&&R.laser){
+      R.laser={x:Math.round(p.x),y:Math.round(p.y)};R.presenceDirty=true;showLaser(R.laser,myColor,myName);
+    }
     if(R.drawing){
-      const pts=R.drawing.points,last=pts[pts.length-1];
-      if(Math.hypot(p.x-last[0],p.y-last[1])>3){
-        pts.push([Math.round(p.x),Math.round(p.y)]);
-        const ctx=$("#strokes").getContext("2d");
-        drawStroke(ctx,{...R.drawing,points:[last,[Math.round(p.x),Math.round(p.y)]]});
+      const events=e.getCoalescedEvents?e.getCoalescedEvents():[e];
+      const ctx=$("#strokes").getContext("2d");
+      for(const ev of events){
+        const q=boardPoint(ev),pts=R.drawing.points,last=pts[pts.length-1];
+        if(Math.hypot(q.x-last[0],q.y-last[1])>2.5){
+          const np=[Math.round(q.x),Math.round(q.y)];pts.push(np);
+          drawStroke(ctx,{...R.drawing,points:[last,np]});
+        }
       }
     }else if(R.dragging){
       const d=R.dragging,el=elById(d.id);if(!el)return;
@@ -252,10 +319,11 @@ function bindBoardPointer(){
   });
   const finish=async()=>{
     if(!R)return;
+    if(R.laser){R.laser=null;R.presenceDirty=true;showLaser(null)}
     if(R.drawing){
-      const s=R.drawing;R.drawing=null;R.board.strokes.push(s);redrawStrokes();R.dirty=true;
-      try{const d=await api("addStroke",{code:R.code,stroke:s});if(d.version)R.version=d.version}
-      catch(e){toast(e.message,"err")}finally{R.dirty=false}
+      const s=R.drawing;R.drawing=null;R.board.strokes.push(s);R.pending[s.id]=Date.now();
+      try{await api("addStroke",{code:R.code,stroke:s})}
+      catch(e){toast(e.message,"err")}finally{delete R.pending[s.id]}
     }
     if(R.dragging){const el=elById(R.dragging.id);R.dragging=null;if(el){renderElements();saveElement(el)}}
   };
@@ -268,13 +336,18 @@ function bindBoardPointer(){
 }
 function onElementPointerDown(e){
   if(!R||!R.canEdit)return;
-  if(R.tool==="pen"||R.tool==="highlighter"||R.tool==="eraser"||R.place)return; // board handler draws/places
+  if(DRAW_TOOLS.includes(R.tool)||R.tool==="laser"||R.place)return; // board handler draws/places
   const node=e.currentTarget,el=elById(node.dataset.id);if(!el)return;
   e.stopPropagation();
   if(R.selected!==el.id){R.selected=el.id;renderElements()}
   const p=boardPoint(e);
   R.dragging={id:el.id,x0:p.x,y0:p.y,ex:el.x,ey:el.y,w0:el.w||220,h0:el.h||120,resize:!!e.target.closest("[data-resize]")};
   $("#board").setPointerCapture&&e.pointerId!=null&&node.setPointerCapture&&node.setPointerCapture(e.pointerId);
+}
+function showLaser(pt,color,name){
+  let host=$("#laserhost");
+  if(!host){host=document.createElement("div");host.id="laserhost";host.className="cursors";$("#board").appendChild(host)}
+  host.innerHTML=pt?'<div class="laser" style="transform:translate('+pt.x+'px,'+pt.y+'px);background:'+esc(color||"#d6455a")+'"></div>':"";
 }
 function defaultElement(type,p,extra){
   const base={id:uid(),type,x:Math.round(Math.max(10,Math.min(BW-260,p.x-110))),y:Math.round(Math.max(10,Math.min(BH-160,p.y-60))),
@@ -288,6 +361,7 @@ function defaultElement(type,p,extra){
     node:{text:"Idea",w:220,h:88,color:"#c4e6ff"},
     shape:{text:"Shape",w:230,h:160,color:"#c4e6ff",shape:"box"},
     sticker:{text:"⭐",w:110,h:110,color:"transparent"},
+    image:{w:420,h:320,color:"#ffffff"},
     arrow:{x:Math.round(p.x),y:Math.round(p.y),w:240,h:-70,text:"",color:"#5b7fd9"},
     line:{x:Math.round(p.x),y:Math.round(p.y),w:240,h:0,text:"",color:"#5b7fd9"}
   };
@@ -300,7 +374,7 @@ async function placeElement(place,p){
   else el=defaultElement(place,p);
   R.board.elements.push(el);R.selected=el.id;
   if(el.type!=="arrow"&&el.type!=="line"){R.place=null;R.tool="move"}
-  renderElements();renderWires();saveElement(el);
+  renderElements();renderWires();saveElement(el);refreshMainbar();
   if(["text","sticky","node","codeblock","checklist","table","shape"].includes(el.type))openEditor(el);
   if(R.panel==="tools")openPanel(null);
 }

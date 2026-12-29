@@ -8,38 +8,133 @@ function renderPresence(){
   if(cur)cur.innerHTML=others.filter(p=>p.x>=0).map(p=>
     '<div class="cursor" style="transform:translate('+p.x+"px,"+p.y+'px)">'
     +'<svg width="22" height="22" viewBox="0 0 24 24"><path d="M4 2 L20 12 L12 14 L9 22 Z" fill="'+esc(p.color||"#5b7fd9")+'" stroke="#fff" stroke-width="1.6"/></svg>'
-    +'<span class="tag" style="background:'+esc(p.color||"#5b7fd9")+'">'+esc(p.name||"Guest")+(p.voice?(p.muted?" 🔇":" 🎙️"):"")+"</span></div>").join("");
+    +'<span class="tag" style="background:'+esc(p.color||"#5b7fd9")+'">'+esc(p.name||"Guest")+(p.voice?(p.muted?" 🔇":" 🎙️"):"")+"</span></div>").join("")
+    +others.filter(p=>p.laser&&Date.now()-p.laser.at<4000).map(p=>
+      '<div class="laser" style="transform:translate('+p.laser.x+'px,'+p.laser.y+'px);background:'+esc(p.color||"#d6455a")+'"></div>').join("");
 }
-async function heartbeat(){
-  if(!R)return;
-  try{
-    const d=await api("heartbeat",{code:R.code,clientId,name:myName,color:myColor,
-      x:Math.round(R.cursor.x),y:Math.round(R.cursor.y),
-      voice:!!R.voice.on,muted:!!R.voice.muted,speaking:!!R.voice.speaking,codeDocId:R.codeDocId||null});
-    if(d.peers){R.peers=d.peers;renderPresence();if(R.panel==="voice")renderVoiceList();if(R.panel==="code")renderCodeTabs()}
-    if(R.voice.on)syncVoicePeers();
-  }catch(e){/* silent */}
+/* ---- Sync engine: ONE single-flight poll for board+chat+presence+voice.
+   Changed entities only; local optimistic items are never wiped. ---- */
+function heartbeat(){R&&(R.presenceDirty=true);syncNow()}
+function startSync(){syncNow()}
+function syncNow(force){
+  if(!R)return Promise.resolve();
+  if(R.syncBusy){R.syncQueued=true;return Promise.resolve()}
+  return runSync(force);
 }
-async function pollRoom(force){
-  if(!R)return;
-  if(!force&&(R.drawing||R.dragging||R.editing))return;
+async function runSync(force){
+  if(!R||R.syncBusy)return;R.syncBusy=true;
+  const room=R;
   try{
-    const d=await api("getRoom",{code:R.code});
-    if(!R)return;
-    const v=d.version||(d.room&&d.room.version)||0;
-    if(force||(v!==R.version&&!R.dirty)){
-      R.version=v;R.room=d.room||R.room;R.role=d.role||R.role;
-      const wasEdit=R.canEdit;R.canEdit=!!d.canEdit;
-      R.board=d.board||R.board;
-      R.board.strokes=R.board.strokes||[];R.board.elements=R.board.elements||[];R.board.codeDocs=R.board.codeDocs||[];
-      if(R.selected&&!elById(R.selected))R.selected=null;
-      const rn=$("#rname");if(rn)rn.textContent=R.room.name||"Untitled board";
-      if(wasEdit!==R.canEdit){renderRoomShell();fitBoard()}
-      redrawStrokes();renderElements();renderWires();
-      if(R.panel==="code"&&document.activeElement&&document.activeElement.id!=="code-area")renderCodePanel($("#panelhost"));
+    const needPresence=room.presenceDirty||Date.now()-room.lastPresenceAt>4000;
+    const d=await api("sync",{code:room.code,clientId,name:myName,color:myColor,
+      x:Math.round(room.cursor.x),y:Math.round(room.cursor.y),
+      voice:!!room.voice.on,muted:!!room.voice.muted,speaking:!!room.voice.speaking,
+      codeDocId:room.codeDocId||null,laser:room.laser,presence:needPresence,
+      since:room.since,voiceAfter:room.voice.after});
+    if(R!==room)return;
+    room.syncFails=0;
+    if(needPresence){room.presenceDirty=false;room.lastPresenceAt=Date.now()}
+    applySync(d,force);
+  }catch(e){if(R===room)room.syncFails++}
+  finally{
+    if(R===room){
+      room.syncBusy=false;
+      clearTimeout(room.syncTimer);
+      const delay=document.hidden?4000:room.syncFails?Math.min(6000,1200*room.syncFails)
+        :room.voice.on?150:300;
+      room.syncTimer=setTimeout(()=>runSync(),delay);
+      if(room.syncQueued){room.syncQueued=false;setTimeout(()=>syncNow(),60)}
     }
-  }catch(e){/* silent poll; join errors already surfaced */}
+  }
 }
+function mergeById(local,incoming,manifestIds,pending){
+  const byId=new Map(local.map(x=>[x.id,x]));
+  let changed=false;
+  for(const item of incoming||[]){
+    const {_ts,...clean}=item;
+    const prev=byId.get(clean.id);
+    if(!prev||JSON.stringify(prev)!==JSON.stringify(clean)){byId.set(clean.id,clean);changed=true}
+  }
+  if(manifestIds){
+    const keep=new Set(manifestIds);
+    for(const id of [...byId.keys()]){
+      if(!keep.has(id)&&!(pending&&pending[id])){byId.delete(id);changed=true}
+    }
+  }
+  return{items:[...byId.values()],changed};
+}
+function applySync(d,force){
+  const room=R;if(!room)return;
+  room.room=d.room||room.room;room.role=d.role||room.role;
+  const wasEdit=room.canEdit;room.canEdit=!!d.canEdit;
+  const rn=$("#rname");if(rn&&rn.textContent!==(room.room.name||""))rn.textContent=room.room.name||"Untitled board";
+  if(wasEdit!==room.canEdit){renderRoomShell();fitBoard()}
+  // legacy arrays first (older rooms/imports/restores)
+  let legacyStrokes=[],legacyEls=[],legacyDocs=[];
+  if(d.legacy){
+    legacyStrokes=d.legacy.strokes||[];legacyEls=d.legacy.elements||[];legacyDocs=d.legacy.codeDocs||[];
+    room.since.legacy=d.legacyAt||room.since.legacy;
+  }
+  const bump=(kind,items)=>{for(const it of items||[])if(it._ts>room.since[kind])room.since[kind]=it._ts};
+  bump("strokes",d.strokes);bump("elements",d.elements);bump("docs",d.codeDocs);bump("chat",d.chat);
+  // strokes: draw only genuinely new ones; full redraw only on deletions
+  const prevStrokeIds=new Set(room.board.strokes.map(s=>s.id));
+  const sm=mergeById(room.board.strokes,[...legacyStrokes,...(d.strokes||[])],
+    d.manifest&&d.manifest.strokes,room.pending);
+  if(sm.changed||force){
+    const deleted=[...prevStrokeIds].some(id=>!sm.items.some(s=>s.id===id));
+    room.board.strokes=sm.items;
+    if(deleted||force)redrawStrokes();
+    else{
+      const ctx=$("#strokes")&&$("#strokes").getContext("2d");
+      if(ctx)sm.items.filter(s=>!prevStrokeIds.has(s.id)).forEach(s=>drawStroke(ctx,s));
+    }
+  }
+  // elements: don't clobber the one being dragged/edited
+  const incomingEls=[...(d.elements||[])].filter(el=>
+    !(room.dragging&&room.dragging.id===el.id)&&!(room.editing&&room.selected===el.id));
+  const em=mergeById(room.board.elements,[...legacyEls,...incomingEls],
+    d.manifest&&d.manifest.elements,room.pending);
+  if(em.changed){
+    room.board.elements=em.items;
+    if(room.selected&&!elById(room.selected))room.selected=null;
+    if(!room.dragging&&!room.editing){renderElements();renderWires()}
+  }
+  // code docs: don't overwrite text being typed
+  const typing=document.activeElement&&document.activeElement.id==="code-area";
+  const dm=mergeById(room.board.codeDocs,[...legacyDocs,...(d.codeDocs||[])],
+    d.manifest&&d.manifest.docs,null);
+  if(dm.changed){
+    if(typing){
+      const cur=room.board.codeDocs.find(x=>x.id===room.codeDocId);
+      room.board.codeDocs=dm.items.map(x=>x.id===room.codeDocId&&cur?cur:x);
+      const st=$("#code-status");if(st)st.textContent="Teammate edited — your typing is kept, saves on pause";
+    }else{
+      room.board.codeDocs=dm.items;
+      if(room.panel==="code")renderCodePanel($("#panelhost"));
+    }
+  }
+  // chat
+  const newMsgs=(d.chat||[]).filter(m=>!room.chat.some(x=>x.id===m.id));
+  if(newMsgs.length){
+    room.chat.push(...newMsgs.map(({_ts,...m})=>m));
+    room.chat.sort((a,z)=>(a.at||0)-(z.at||0));
+    if(room.panel==="chat")renderChatMsgs();
+    else{room.unread+=newMsgs.filter(m=>m.clientId!==clientId).length;updateChatBadge()}
+  }
+  // presence + voice
+  const peerSig=JSON.stringify((d.peers||[]).map(p=>[p.clientId,p.name,p.x,p.y,p.voice,p.muted,p.speaking,p.laser&&p.laser.at]));
+  if(peerSig!==room._peerSig){
+    room._peerSig=peerSig;room.peers=d.peers||[];renderPresence();
+    if(room.panel==="voice")renderVoiceList();
+    if(room.panel==="code")renderCodeTabs();
+  }
+  if(room.voice.on){
+    syncVoicePeers();
+    if(d.signals&&d.signals.length)handleVoiceSignals(d.signals);
+  }
+}
+async function pollRoom(force){return syncNow(force)}
 
 /* ---------------- Voice (WebRTC mesh) ---------------- */
 function renderVoicePanel(host){
@@ -49,25 +144,51 @@ function renderVoicePanel(host){
     +(v.on
       ?'<div class="row"><button class="btn '+(v.muted?"primary":"")+'" id="v-mute">'+(v.muted?"🔇 Unmute":"🎙️ Mute")+"</button>"
        +'<button class="btn danger" id="v-leave">Leave voice</button></div>'
-      :'<button class="btn primary" id="v-join" style="width:100%;padding:13px">Join voice</button>')
+       +'<label class="lbl">Your mic level '+(v.muted?"(muted)":"— speak to test")+'</label>'
+       +'<div class="micmeter"><div id="v-level"></div></div>'
+       +'<div class="muted small" id="v-status" style="margin-top:8px"></div>'
+      :'<button class="btn primary" id="v-join" style="width:100%;padding:13px">Join voice</button>'
+       +'<p class="muted small">Tap Join, allow microphone, then everyone in voice can hear you.</p>')
     +'<h4 style="margin:18px 0 6px">In voice</h4><div id="v-list"></div>');
-  renderVoiceList();
+  renderVoiceList();updateVoiceStatus();
   const join=$("#v-join");if(join)join.onclick=joinVoice;
   const mute=$("#v-mute");if(mute)mute.onclick=()=>{
     v.muted=!v.muted;
-    if(v.stream)v.stream.getAudioTracks().forEach(t=>t.enabled=!v.muted);
-    renderVoicePanel(host);heartbeat();
+    if(v.stream)v.stream.getAudioTracks().forEach(tr=>tr.enabled=!v.muted);
+    R.presenceDirty=true;renderVoicePanel(host);syncNow();
   };
   const leave=$("#v-leave");if(leave)leave.onclick=()=>{leaveVoice();renderVoicePanel(host)};
 }
+function voiceStatusText(){
+  const v=R.voice;if(!v.on)return "";
+  const peers=R.peers.filter(p=>p.voice&&p.clientId!==clientId);
+  if(!peers.length)return "Waiting for others — ask a friend to tap Voice → Join voice.";
+  return peers.map(p=>{
+    const st=v.status[p.clientId]||"connecting";
+    const label=st==="connected"?"🟢 connected":st==="failed"?"🔴 failed — tap Reconnect in list":"🟡 connecting…";
+    return esc(p.name||"Guest")+": "+label;
+  }).join("<br>");
+}
+function updateVoiceStatus(){
+  const el=$("#v-status");if(el)el.innerHTML=voiceStatusText();
+}
 function renderVoiceList(){
   const host=$("#v-list");if(!host||!R)return;
+  const v=R.voice;
   const inVoice=R.peers.filter(p=>p.voice);
-  const me=R.voice.on?[{name:myName+" (you)",color:myColor,muted:R.voice.muted,speaking:R.voice.speaking}]:[];
+  const me=v.on?[{clientId,name:myName+" (you)",color:myColor,muted:v.muted,speaking:v.speaking}]:[];
   const all=[...me,...inVoice.filter(p=>p.clientId!==clientId)];
-  host.innerHTML=all.length?all.map(p=>'<div class="member">'+avatarHTML(p.name,p.color,p.speaking?"speaking":"")
-    +'<div style="flex:1"><b>'+esc(p.name||"Guest")+"</b></div><span>"+(p.muted?"🔇":"🎙️")+"</span></div>").join("")
+  host.innerHTML=all.length?all.map(p=>{
+    const st=p.clientId===clientId?"":(v.status[p.clientId]||"connecting");
+    return '<div class="member">'+avatarHTML(p.name,p.color,p.speaking?"speaking":"")
+    +'<div style="flex:1"><b>'+esc(p.name||"Guest")+"</b>"
+    +(st?'<div class="muted small">'+(st==="connected"?"🟢 connected":st==="failed"?"🔴 connection failed":"🟡 connecting…")+"</div>":"")
+    +"</div><span>"+(p.muted?"🔇":"🎙️")+"</span>"
+    +(st==="failed"?'<button class="btn small" data-vretry="'+esc(p.clientId)+'">Reconnect</button>':"")
+    +"</div>"}).join("")
     :'<div class="empty">Nobody in voice yet.</div>';
+  host.querySelectorAll("[data-vretry]").forEach(b=>b.onclick=()=>retryVoicePeer(b.dataset.vretry));
+  updateVoiceStatus();
 }
 async function joinVoice(){
   const v=R.voice;
@@ -75,15 +196,15 @@ async function joinVoice(){
     toast("Voice needs a microphone — this browser does not support it.","err");return;
   }
   try{
-    v.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
+    v.stream=await navigator.mediaDevices.getUserMedia({audio:{
+      echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
   }catch(e){
     toast("Microphone blocked or missing. Allow mic access in your browser, then tap Join voice again.","err");return;
   }
-  v.on=true;v.muted=false;
+  v.on=true;v.muted=false;v.status={};v.seenAt={};
   const fab=$("#fab-voice");if(fab)fab.classList.add("on");
   startSpeakingMeter();
-  v.pollTimer=setInterval(pollVoiceSignals,1000);R.timers.push(v.pollTimer);
-  heartbeat();pollVoiceSignals();
+  R.presenceDirty=true;await syncNow();syncVoicePeers();
   if(R.panel==="voice")renderVoicePanel($("#panelhost"));
   toast("You're in voice 🎙️","ok");
 }
@@ -91,94 +212,156 @@ function leaveVoice(silent){
   const v=R&&R.voice;if(!v)return;
   Object.values(v.pcs).forEach(pc=>{try{pc.close()}catch(e){}});
   Object.values(v.audios).forEach(a=>{a.srcObject=null;a.remove()});
-  v.pcs={};v.audios={};
-  if(v.stream)v.stream.getTracks().forEach(t=>t.stop());
-  v.stream=null;v.on=false;v.speaking=false;
-  if(v.pollTimer)clearInterval(v.pollTimer);
+  v.pcs={};v.audios={};v.status={};
+  if(v.stream)v.stream.getTracks().forEach(tr=>tr.stop());
+  v.stream=null;v.on=false;v.speaking=false;v.level=0;
   if(v.meterTimer)clearInterval(v.meterTimer);
+  if(v.audioCtx){v.audioCtx.close().catch(()=>{});v.audioCtx=null}
   const fab=$("#fab-voice");if(fab)fab.classList.remove("on");
-  if(!silent){heartbeat();toast("Left voice.")}
+  if(R)R.presenceDirty=true;
+  if(!silent){syncNow();toast("Left voice.")}
 }
 function startSpeakingMeter(){
   const v=R.voice;
   try{
     const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
-    const ctx=new AC(),src=ctx.createMediaStreamSource(v.stream),an=ctx.createAnalyser();
+    const ctx=new AC();v.audioCtx=ctx;
+    if(ctx.state==="suspended")ctx.resume().catch(()=>{});
+    const src=ctx.createMediaStreamSource(v.stream),an=ctx.createAnalyser();
     an.fftSize=512;src.connect(an);
     const data=new Uint8Array(an.frequencyBinCount);
     v.meterTimer=setInterval(()=>{
       an.getByteTimeDomainData(data);
       let sum=0;for(let i=0;i<data.length;i++){const d=(data[i]-128)/128;sum+=d*d}
-      const level=Math.sqrt(sum/data.length);
-      const speaking=!v.muted&&level>0.045;
-      if(speaking!==v.speaking){v.speaking=speaking;renderPresence();if(R.panel==="voice")renderVoiceList();heartbeat()}
-    },220);
+      v.level=Math.min(1,Math.sqrt(sum/data.length)*4);
+      const bar=$("#v-level");if(bar)bar.style.width=Math.round(v.level*100)+"%";
+      const speaking=!v.muted&&v.level>0.16;
+      if(speaking!==v.speaking){v.speaking=speaking;R.presenceDirty=true;renderPresence();
+        if(R.panel==="voice")renderVoiceList()}
+    },160);
   }catch(e){/* meter optional */}
+}
+function setVoiceStatus(peerId,st){
+  const v=R.voice;
+  if(v.status[peerId]!==st){v.status[peerId]=st;
+    if(R.panel==="voice")renderVoiceList();updateVoiceStatus()}
 }
 function voicePC(peerId){
   const v=R.voice;
   if(v.pcs[peerId])return v.pcs[peerId];
-  const pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
-  v.pcs[peerId]=pc;
-  v.stream.getTracks().forEach(t=>pc.addTrack(t,v.stream));
-  pc.onicecandidate=e=>{if(e.candidate)sendSignal(peerId,"ice",e.candidate)};
+  const pc=new RTCPeerConnection({iceServers:[
+    {urls:"stun:stun.l.google.com:19302"},
+    {urls:"stun:stun1.l.google.com:19302"},
+    {urls:"stun:stun.cloudflare.com:3478"}]});
+  pc._iceQueue=[];pc._makingOffer=false;
+  v.pcs[peerId]=pc;setVoiceStatus(peerId,"connecting");
+  if(v.stream)v.stream.getTracks().forEach(tr=>pc.addTrack(tr,v.stream));
+  pc.onicecandidate=e=>{if(e.candidate)sendSignal(peerId,"ice",e.candidate.toJSON?e.candidate.toJSON():e.candidate)};
   pc.ontrack=e=>{
     let a=v.audios[peerId];
-    if(!a){a=document.createElement("audio");a.autoplay=true;a.playsInline=true;document.body.appendChild(a);v.audios[peerId]=a}
-    a.srcObject=e.streams[0];
+    if(!a){a=document.createElement("audio");a.autoplay=true;a.playsInline=true;
+      a.muted=false;a.volume=1;a.style.display="none";document.body.appendChild(a);v.audios[peerId]=a}
+    a.srcObject=(e.streams&&e.streams[0])||new MediaStream([e.track]);
+    a.muted=false;a.volume=1;
+    const play=()=>a.play().catch(()=>{});
+    play();setTimeout(play,400);setTimeout(play,1200);
+    e.track.onunmute=play;
   };
   pc.onconnectionstatechange=()=>{
-    if(["failed","disconnected","closed"].includes(pc.connectionState)){
-      try{pc.close()}catch(e){}delete v.pcs[peerId];
-      if(v.audios[peerId]){v.audios[peerId].remove();delete v.audios[peerId]}
-    }
+    const st=pc.connectionState;
+    if(st==="connected")setVoiceStatus(peerId,"connected");
+    else if(st==="failed"){setVoiceStatus(peerId,"failed");
+      try{pc.restartIce()}catch(e){}}
+    else if(st==="disconnected")setVoiceStatus(peerId,"connecting");
+  };
+  pc.oniceconnectionstatechange=()=>{
+    if(pc.iceConnectionState==="connected"||pc.iceConnectionState==="completed")
+      setVoiceStatus(peerId,"connected");
+    if(pc.iceConnectionState==="failed")setVoiceStatus(peerId,"failed");
   };
   return pc;
+}
+function retryVoicePeer(peerId){
+  const v=R.voice;
+  if(v.pcs[peerId]){try{v.pcs[peerId].close()}catch(e){}delete v.pcs[peerId]}
+  delete v.status[peerId];
+  makeVoiceOffer(peerId,true);
+  if(R.panel==="voice")renderVoiceList();
+}
+async function makeVoiceOffer(peerId,force){
+  const v=R.voice;if(!v.on)return;
+  const pc=voicePC(peerId);
+  if(pc._makingOffer||(!force&&pc.signalingState!=="stable"))return;
+  try{
+    pc._makingOffer=true;
+    const offer=await pc.createOffer({offerToReceiveAudio:true});
+    await pc.setLocalDescription(offer);
+    await sendSignal(peerId,"offer",{type:pc.localDescription.type,sdp:pc.localDescription.sdp});
+  }catch(e){setVoiceStatus(peerId,"failed")}
+  finally{pc._makingOffer=false}
 }
 async function sendSignal(to,type,payload){
   try{await api("voiceSignal",{code:R.code,from:clientId,to,type,payload:JSON.stringify(payload)})}catch(e){}
 }
-async function syncVoicePeers(){
+function syncVoicePeers(){
   const v=R.voice;if(!v.on)return;
   const peers=R.peers.filter(p=>p.voice&&p.clientId!==clientId);
+  const nowMs=Date.now();
   for(const p of peers){
-    if(!v.pcs[p.clientId]&&clientId<p.clientId){ /* deterministic initiator */
-      try{
-        const pc=voicePC(p.clientId);
-        const offer=await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        sendSignal(p.clientId,"offer",pc.localDescription);
-      }catch(e){}
+    v.seenAt[p.clientId]=nowMs;
+    if(!v.pcs[p.clientId]&&clientId<p.clientId)makeVoiceOffer(p.clientId);
+    else if(!v.pcs[p.clientId]&&nowMs-(v._waitSince&&v._waitSince[p.clientId]||nowMs)>6000){
+      /* initiator never called (their tab asleep?) — call them ourselves */
+      makeVoiceOffer(p.clientId);
     }
+    if(!v.pcs[p.clientId]){(v._waitSince=v._waitSince||{})[p.clientId]=v._waitSince[p.clientId]||nowMs}
   }
+  /* grace period: presence flicker must not kill a live call */
   Object.keys(v.pcs).forEach(id=>{
-    if(!peers.some(p=>p.clientId===id)){try{v.pcs[id].close()}catch(e){}delete v.pcs[id]}
+    if(!peers.some(p=>p.clientId===id)&&nowMs-(v.seenAt[id]||0)>20000){
+      try{v.pcs[id].close()}catch(e){}delete v.pcs[id];delete v.status[id];
+      if(v.audios[id]){v.audios[id].remove();delete v.audios[id]}
+    }
   });
+}
+async function handleVoiceSignals(signals){
+  const v=R.voice;if(!v.on)return;
+  for(const s of signals||[]){
+    if(s.at&&s.at>v.after)v.after=s.at;
+    let payload;try{payload=typeof s.payload==="string"?JSON.parse(s.payload):s.payload}catch(e){continue}
+    if(!payload)continue;
+    v.seenAt[s.from]=Date.now();
+    const pc=voicePC(s.from);
+    try{
+      if(s.type==="offer"){
+        const collision=pc._makingOffer||pc.signalingState!=="stable";
+        if(collision){
+          if(clientId<s.from)continue; /* polite peer: our offer wins, ignore theirs */
+          await pc.setLocalDescription({type:"rollback"}).catch(()=>{});
+        }
+        await pc.setRemoteDescription(payload);
+        for(const c of pc._iceQueue.splice(0))await pc.addIceCandidate(c).catch(()=>{});
+        const ans=await pc.createAnswer();
+        await pc.setLocalDescription(ans);
+        await sendSignal(s.from,"answer",{type:pc.localDescription.type,sdp:pc.localDescription.sdp});
+      }else if(s.type==="answer"){
+        if(pc.signalingState==="have-local-offer"){
+          await pc.setRemoteDescription(payload);
+          for(const c of pc._iceQueue.splice(0))await pc.addIceCandidate(c).catch(()=>{});
+        }
+      }else if(s.type==="ice"){
+        if(pc.remoteDescription)await pc.addIceCandidate(payload).catch(()=>{});
+        else pc._iceQueue.push(payload);
+      }
+    }catch(e){setVoiceStatus(s.from,"connecting")}
+  }
 }
 async function pollVoiceSignals(){
   if(!R||!R.voice.on)return;
-  const v=R.voice;
   try{
-    const d=await api("voicePoll",{code:R.code,clientId,after:v.after});
-    for(const s of (d.signals||[])){
-      if(s.at&&s.at>v.after)v.after=s.at;
-      if(s.id&&typeof s.id==="number"&&s.id>v.after)v.after=s.id;
-      let payload;try{payload=typeof s.payload==="string"?JSON.parse(s.payload):s.payload}catch(e){continue}
-      const pc=voicePC(s.from);
-      try{
-        if(s.type==="offer"){
-          await pc.setRemoteDescription(payload);
-          const ans=await pc.createAnswer();
-          await pc.setLocalDescription(ans);
-          sendSignal(s.from,"answer",pc.localDescription);
-        }else if(s.type==="answer"){
-          if(pc.signalingState!=="stable")await pc.setRemoteDescription(payload);
-        }else if(s.type==="ice"){
-          await pc.addIceCandidate(payload);
-        }
-      }catch(e){/* renegotiation races are harmless */}
-    }
-  }catch(e){/* silent */}
+    const d=await api("voicePoll",{code:R.code,clientId,after:R.voice.after});
+    if(d.signals&&d.signals.length)handleVoiceSignals(d.signals);
+  }catch(e){/* sync loop also delivers signals */}
 }
 /* ---------------- Code canvas ---------------- */
 const CODE_TEMPLATES={
@@ -249,12 +432,12 @@ function renderCodeBody(){
         const d=await api("codeSave",{code:R.code,id:doc.id,content:area.value,
           name:$("#code-name").value.trim()||doc.name,lang:$("#code-lang").value,baseUpdatedAt:doc.updatedAt});
         if(d.doc)Object.assign(doc,d.doc);
-        status.textContent=d.conflict?"Saved (a teammate edited too — latest kept)":"Saved ✓";
+        R.codeDirty=false;status.textContent=d.conflict?"Saved (a teammate edited too — latest kept)":"Saved ✓";
         renderCodeTabs();
       }catch(e){status.textContent="Save failed: "+e.message}
     },800);
   };
-  area.oninput=()=>{
+  area.oninput=()=>{R.codeDirty=true;
     const n=area.value.split("\n").length;
     $("#code-lines").innerHTML=Array.from({length:n},(_,i)=>i+1).join("<br>");
     scheduleSave();

@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import {
   storageMode, uid, hashPw, checkPw, signSession, sessionEmail, cookie,
   clearCookie, loadJson, saveJson, deleteJson, deleteJsonPrefix,
-  json, readBody, randCode, newId, hasGoogle, googleRedirectUri,
+  json, readBody, randCode, newId, hasGoogle, googleRedirectUri, listJson,
   signValue, verifyValue,
 } from './_lib.js';
 
@@ -17,7 +17,7 @@ const BOARD_W = 1600, BOARD_H = 1000;
 const MAX_STROKES = 4000, MAX_ELEMENTS = 1000, MAX_CODE_DOCS = 50;
 const MAX_POINTS = 5000, MAX_MESSAGES = 300, MAX_SNAPSHOTS = 50;
 const MAX_MSG_TEXT = 2000, MAX_CODE_CONTENT = 200000;
-const ELEMENT_TYPES = ['text', 'sticky', 'checklist', 'table', 'codeblock', 'node', 'shape', 'arrow', 'line', 'sticker', 'connector'];
+const ELEMENT_TYPES = ['text', 'sticky', 'checklist', 'table', 'codeblock', 'node', 'shape', 'arrow', 'line', 'sticker', 'connector', 'image'];
 const VISIBILITIES = ['open', 'view', 'private'];
 const TEAM_ROLES = ['admin', 'member', 'viewer'];
 
@@ -48,7 +48,7 @@ function sanitizeStroke(st) {
     clientId: s(st.clientId, 64),
     color: color(st.color, '#222222'),
     size: num(st.size, 1, 64, 4),
-    tool: ['pen', 'highlighter', 'eraser'].includes(st.tool) ? st.tool : 'pen',
+    tool: ['pen', 'pencil', 'marker', 'brush', 'spray', 'highlighter', 'eraser'].includes(st.tool) ? st.tool : 'pen',
     points: pts,
   };
 }
@@ -69,6 +69,9 @@ function sanitizeElement(el) {
     rows: (Array.isArray(el.rows) ? el.rows : []).slice(0, 50)
       .map((r) => (Array.isArray(r) ? r : []).slice(0, 20).map((c) => s(c, 500))),
     shape: s(el.shape, 32),
+    src: el.type === 'image' && typeof el.src === 'string'
+      && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(el.src) && el.src.length <= 450000
+      ? el.src : '',
     fromId: s(el.fromId, 64),
     toId: s(el.toId, 64),
     lang: s(el.lang, 32),
@@ -102,10 +105,57 @@ const snapPath = (code, id) => `snapshots/${code}/${id}.json`;
 const teamPath = (id) => `teams/${id}.json`;
 const invitePath = (code) => `invites/${code}.json`;
 
+// Per-entity records: one blob per stroke/element/doc/message/peer/signal.
+// Concurrent writers touch different blobs, so nothing overwrites anything
+// (the old whole-room read-modify-write lost concurrent strokes, presence
+// peers and voice signals — the reported not-syncing / no-voice bugs).
+const safeId = (v) => s(v, 80).replace(/[^A-Za-z0-9_-]/g, '_') || 'x';
+const entPrefix = (code, kind) => `e/${code}/${kind}/`;
+const entPath = (code, kind, id) => `${entPrefix(code, kind)}${safeId(id)}.json`;
+const idFromPath = (pathname) => pathname.split('/').pop().replace(/\.json$/, '');
+async function loadEntities(code, kind) {
+  const list = await listJson(entPrefix(code, kind));
+  const items = await Promise.all(list.map(async (b) => {
+    const v = await loadJson(b.pathname);
+    return v ? { ...v, _ts: b.uploadedAt } : null;
+  }));
+  return items.filter(Boolean);
+}
+const stripTs = ({ _ts, ...rest }) => rest;
+// Board = legacy arrays inside the room record (pre-fix rooms, imports,
+// restores) merged with per-entity records; entity wins by id.
+async function assembleBoard(room) {
+  const [strokes, elements, codeDocs] = await Promise.all([
+    loadEntities(room.code, 'strokes'),
+    loadEntities(room.code, 'elements'),
+    loadEntities(room.code, 'docs'),
+  ]);
+  const merge = (legacy, ents) => {
+    const byId = new Map();
+    for (const it of legacy || []) if (it && it.id) byId.set(it.id, it);
+    for (const it of ents) if (it && it.id) byId.set(it.id, stripTs(it));
+    return [...byId.values()];
+  };
+  return {
+    strokes: merge(room.strokes, strokes),
+    elements: merge(room.elements, elements),
+    codeDocs: merge(room.codeDocs, codeDocs),
+  };
+}
 const loadUser = async (email) => (email ? loadJson(userPath(email)) : null);
 const saveUser = (u) => saveJson(userPath(u.email), u);
-const loadRoom = (code) => loadJson(roomPath(code));
-const saveRoom = (room) => saveJson(roomPath(room.code), room);
+const roomCache = (globalThis.__onesketchRoomCache ||= new Map());
+const loadRoom = async (code) => {
+  const hit = roomCache.get(code);
+  if (hit && Date.now() - hit.at < 3000) return JSON.parse(JSON.stringify(hit.room));
+  const room = await loadJson(roomPath(code));
+  if (room) roomCache.set(code, { at: Date.now(), room: JSON.parse(JSON.stringify(room)) });
+  return room;
+};
+const saveRoom = async (room) => {
+  roomCache.set(room.code, { at: Date.now(), room: JSON.parse(JSON.stringify(room)) });
+  await saveJson(roomPath(room.code), room);
+};
 const loadTeam = (id) => (id ? loadJson(teamPath(s(id, 64))) : null);
 const saveTeam = (t) => saveJson(teamPath(t.id), t);
 
@@ -198,15 +248,16 @@ async function rememberRoom(user, code) {
   user.rooms = Array.isArray(user.rooms) ? user.rooms : [];
   if (!user.rooms.includes(code)) { user.rooms.push(code); await saveUser(user); }
 }
-async function snapshotRoom(room, name, by) {
+async function snapshotRoom(room, name, by, boardArg) {
+  const board = boardArg || await assembleBoard(room);
   const id = newId('snap');
   const meta = {
     id, name: s(name, 80) || 'Snapshot', at: now(), by: s(by, 120),
-    counts: { strokes: room.strokes.length, elements: room.elements.length, codeDocs: room.codeDocs.length },
+    counts: { strokes: board.strokes.length, elements: board.elements.length, codeDocs: board.codeDocs.length },
   };
   await saveJson(snapPath(room.code, id), {
     id, name: meta.name, at: meta.at, by: meta.by,
-    room: { strokes: room.strokes, elements: room.elements, codeDocs: room.codeDocs },
+    room: { strokes: board.strokes, elements: board.elements, codeDocs: board.codeDocs },
   });
   const index = (await loadJson(snapIndexPath(room.code))) || [];
   index.unshift(meta);
@@ -215,11 +266,28 @@ async function snapshotRoom(room, name, by) {
   await saveJson(snapIndexPath(room.code), index);
   return meta;
 }
-const roomPayload = (room, access) => ({
+const roomPayload = async (room, access) => ({
   room: roomMeta(room),
-  board: { strokes: room.strokes, elements: room.elements, codeDocs: room.codeDocs },
+  board: await assembleBoard(room),
   role: access.role, canEdit: access.canEdit, canView: access.canView, version: room.version,
+  serverNow: now(),
 });
+
+async function loadChat(code) {
+  const [legacy, ents] = await Promise.all([
+    loadJson(chatPath(code)),
+    loadEntities(code, 'chat'),
+  ]);
+  const byId = new Map();
+  for (const m of (legacy && Array.isArray(legacy.messages) ? legacy.messages : [])) if (m && m.id) byId.set(m.id, m);
+  for (const m of ents) if (m && m.id) byId.set(m.id, stripTs(m));
+  return [...byId.values()].sort((a, z) => (Number(a.at) || 0) - (Number(z.at) || 0)).slice(-MAX_MESSAGES);
+}
+async function loadPeers(code) {
+  const ents = await loadEntities(code, 'presence');
+  const t = now();
+  return ents.map(stripTs).filter((peer) => peer && t - (Number(peer.at) || 0) < 9000);
+}
 
 // ---- actions ----
 const actions = {
@@ -332,6 +400,84 @@ const actions = {
     const { room, ...access } = await requireAccess(ctx.body.code, ctx.email, 'view');
     return roomPayload(room, access);
   },
+  // One lightweight poll for everything live: changed board entities only
+  // (by uploadedAt > since), manifest ids for deletions, peers, new chat,
+  // new voice signals. Optionally writes own presence record first.
+  async sync(ctx) {
+    const { room, ...access } = await requireAccess(ctx.body.code, ctx.email, 'view');
+    const b = ctx.body;
+    const since = b.since && typeof b.since === 'object' ? b.since : {};
+    const clientId = s(b.clientId, 64);
+    const writes = [];
+    if (clientId && b.presence) {
+      writes.push(saveJson(entPath(room.code, 'presence', clientId), {
+        clientId, name: s(b.name, 60) || 'Guest', color: color(b.color),
+        x: num(b.x, -100, BOARD_W, -100), y: num(b.y, -100, BOARD_H, -100), at: now(),
+        voice: !!b.voice, muted: !!b.muted, speaking: !!b.speaking,
+        codeDocId: s(b.codeDocId, 64) || null,
+        laser: b.laser && Number.isFinite(Number(b.laser.x))
+          ? { x: num(b.laser.x, 0, BOARD_W, 0), y: num(b.laser.y, 0, BOARD_H, 0), at: now() } : null,
+      }));
+    }
+    // ONE blob list for every entity in the room (was 7 lists = slow poll)
+    const all = await listJson(`e/${room.code}/`);
+    const byKind = { strokes: [], elements: [], docs: [], chat: [], presence: [] };
+    const sigList = [];
+    for (const b of all) {
+      const parts = b.pathname.split('/'); // e, code, kind, [to,] file
+      const kind = parts[2];
+      if (kind === 'signals') {
+        if (clientId && parts[3] === safeId(clientId)) sigList.push(b);
+      } else if (byKind[kind]) byKind[kind].push(b);
+    }
+    const changed = {};
+    const manifest = {};
+    await Promise.all(Object.keys(byKind).map(async (kind) => {
+      const list = byKind[kind];
+      manifest[kind] = list.map((x) => idFromPath(x.pathname));
+      if (kind === 'presence') {
+        const peers = await Promise.all(list.map((x) => loadJson(x.pathname)));
+        changed.peers = peers.filter((peer) => peer && now() - (Number(peer.at) || 0) < 9000);
+        return;
+      }
+      const from = Number(since[kind]) || 0;
+      const fresh = list.filter((x) => x.uploadedAt > from).slice(-300);
+      const items = await Promise.all(fresh.map(async (x) => {
+        const v = await loadJson(x.pathname);
+        return v ? { ...v, _ts: x.uploadedAt } : null;
+      }));
+      changed[kind] = items.filter(Boolean);
+    }));
+    // voice signals addressed to me, newer than my cursor
+    const voiceAfter = Number(b.voiceAfter) || 0;
+    const sigFresh = sigList
+      .map((x) => ({ ...x, at: Number(idFromPath(x.pathname).split('-')[0]) || x.uploadedAt }))
+      .filter((x) => x.at > voiceAfter && now() - x.at <= 90000)
+      .sort((a, z) => a.at - z.at).slice(-100);
+    const signals = (await Promise.all(sigFresh.map(async (x) => {
+      const v = await loadJson(x.pathname);
+      return v ? { ...v, at: x.at } : null;
+    }))).filter(Boolean);
+    // legacy arrays (old rooms / imports / restores): send when room record
+    // changed since client's legacy cursor; ids always in manifest.
+    const legacy = { strokes: room.strokes || [], elements: room.elements || [], codeDocs: room.codeDocs || [] };
+    manifest.strokes.push(...legacy.strokes.map((x) => x.id));
+    manifest.elements.push(...legacy.elements.map((x) => x.id));
+    manifest.docs.push(...legacy.codeDocs.map((x) => x.id));
+    if (!(Number(since.chat) > 0)) {
+      changed.chat = (await loadChat(room.code)).map((m) => ({ ...m, _ts: Number(m.at) || 0 }));
+    }
+    const legacyChanged = (Number(room.updatedAt) || 0) > (Number(since.legacy) || 0);
+    return {
+      room: roomMeta(room), role: access.role, canEdit: access.canEdit, canView: access.canView,
+      version: room.version, serverNow: now(), legacyAt: Number(room.updatedAt) || 0,
+      legacy: legacyChanged ? legacy : null,
+      manifest,
+      strokes: changed.strokes || [], elements: changed.elements || [],
+      codeDocs: changed.docs || [], chat: changed.chat || [],
+      peers: changed.peers || [], signals,
+    };
+  },
   async joinRoom(ctx) {
     const { room, ...access } = await requireAccess(ctx.body.code, ctx.email, 'view');
     await rememberRoom(ctx.user, room.code);
@@ -386,6 +532,7 @@ const actions = {
       deleteJson(presencePath(room.code)),
       deleteJson(signalsPath(room.code)),
       deleteJsonPrefix(`snapshots/${room.code}/`),
+      deleteJsonPrefix(`e/${room.code}/`),
     ]);
     if (ctx.user && Array.isArray(ctx.user.rooms) && ctx.user.rooms.includes(room.code)) {
       ctx.user.rooms = ctx.user.rooms.filter((c) => c !== room.code);
@@ -398,7 +545,7 @@ const actions = {
     const copy = await newRoom({
       name: `${room.name} copy`, visibility: 'open', teamId: null,
       ownerEmail: ctx.user ? ctx.user.email : null,
-      board: sanitizeBoard(room),
+      board: sanitizeBoard(await assembleBoard(room)),
     });
     await rememberRoom(ctx.user, copy.code);
     const access = await resolveAccess(copy, ctx.email);
@@ -406,12 +553,12 @@ const actions = {
   },
   async exportRoom(ctx) {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'view');
-    const chat = (await loadJson(chatPath(room.code))) || { messages: [] };
+    const [board, messages] = await Promise.all([assembleBoard(room), loadChat(room.code)]);
     return {
       backup: {
         app: 'ONESKETCH', version: 1, exportedAt: now(), name: room.name,
-        strokes: room.strokes, elements: room.elements, codeDocs: room.codeDocs,
-        messages: Array.isArray(chat.messages) ? chat.messages : [],
+        strokes: board.strokes, elements: board.elements, codeDocs: board.codeDocs,
+        messages,
       },
     };
   },
@@ -430,7 +577,7 @@ const actions = {
         color: color(m?.color), text: s(m?.text, MAX_MSG_TEXT),
         at: Number(m?.at) || now(), clientId: s(m?.clientId, 64),
       })).filter((m) => m.text);
-    if (messages.length) await saveJson(chatPath(room.code), { messages });
+    await Promise.all(messages.map((m) => saveJson(entPath(room.code, 'chat', m.id), m)));
     await rememberRoom(ctx.user, room.code);
     const access = await resolveAccess(room, ctx.email);
     return { room: roomMeta(room), role: access.role, canEdit: access.canEdit, canView: access.canView };
@@ -441,71 +588,68 @@ const actions = {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'edit');
     const stroke = sanitizeStroke(ctx.body.stroke);
     if (!stroke) fail(400, 'Invalid stroke');
-    if (room.strokes.length >= MAX_STROKES) fail(409, 'Stroke limit reached for this room');
-    room.strokes.push(stroke);
-    touchBoard(room);
-    await saveRoom(room);
-    return { version: room.version };
+    await saveJson(entPath(room.code, 'strokes', stroke.id), stroke);
+    return { version: now(), id: stroke.id };
   },
   async undoStroke(ctx) {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'edit');
     const clientId = s(ctx.body.clientId, 64);
     if (!clientId) fail(400, 'clientId required');
+    const ents = await loadEntities(room.code, 'strokes');
+    const mine = ents.filter((x) => x.clientId === clientId).sort((a, z) => (a._ts || 0) - (z._ts || 0));
     let removedId = null;
-    for (let i = room.strokes.length - 1; i >= 0; i--) {
-      if (room.strokes[i].clientId === clientId) {
-        removedId = room.strokes[i].id;
-        room.strokes.splice(i, 1);
-        break;
+    if (mine.length) {
+      removedId = mine[mine.length - 1].id;
+      await deleteJson(entPath(room.code, 'strokes', removedId));
+    } else {
+      for (let i = room.strokes.length - 1; i >= 0; i--) {
+        if (room.strokes[i].clientId === clientId) { removedId = room.strokes[i].id; room.strokes.splice(i, 1); break; }
       }
+      if (removedId) { touchBoard(room); await saveRoom(room); }
     }
-    if (removedId) { touchBoard(room); await saveRoom(room); }
-    return { version: room.version, removedId };
+    return { version: now(), removedId };
   },
   async clearBoard(ctx) {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'edit');
     await snapshotRoom(room, 'Before clear', ctx.user?.name || ctx.body.by || '');
+    await Promise.all([
+      deleteJsonPrefix(entPrefix(room.code, 'strokes')),
+      deleteJsonPrefix(entPrefix(room.code, 'elements')),
+    ]);
     room.strokes = [];
     room.elements = []; // codeDocs are kept
     touchBoard(room);
     await saveRoom(room);
-    return { version: room.version };
+    return { version: now() };
   },
   async upsertElement(ctx) {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'edit');
     const element = sanitizeElement(ctx.body.element);
     if (!element) fail(400, 'Invalid element');
-    const idx = room.elements.findIndex((e) => e.id === element.id);
-    if (idx >= 0) room.elements[idx] = element;
-    else {
-      if (room.elements.length >= MAX_ELEMENTS) fail(409, 'Element limit reached for this room');
-      room.elements.push(element);
-    }
-    touchBoard(room);
-    await saveRoom(room);
-    return { version: room.version };
+    if (element.type === 'image' && !element.src) fail(400, 'Image too large or invalid');
+    await saveJson(entPath(room.code, 'elements', element.id), element);
+    return { version: now(), id: element.id };
   },
   async deleteElement(ctx) {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'edit');
     const id = s(ctx.body.id, 64);
     if (!id) fail(400, 'Element id required');
+    const ents = await loadEntities(room.code, 'elements');
+    const doomed = ents.filter((e) => e.id === id || (e.type === 'connector' && (e.fromId === id || e.toId === id)));
+    await Promise.all(doomed.map((e) => deleteJson(entPath(room.code, 'elements', e.id))));
+    const before = room.elements.length;
     room.elements = room.elements.filter(
       (e) => e.id !== id && !(e.type === 'connector' && (e.fromId === id || e.toId === id)),
     );
-    touchBoard(room);
-    await saveRoom(room);
-    return { version: room.version };
+    if (room.elements.length !== before) { touchBoard(room); await saveRoom(room); }
+    return { version: now() };
   },
   async bulkElements(ctx) {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'edit');
-    const incoming = (Array.isArray(ctx.body.elements) ? ctx.body.elements : [])
-      .map(sanitizeElement).filter(Boolean);
-    const roomLeft = Math.max(0, MAX_ELEMENTS - room.elements.length);
-    const added = incoming.slice(0, roomLeft);
-    room.elements.push(...added);
-    touchBoard(room);
-    await saveRoom(room);
-    return { version: room.version, added: added.length };
+    const added = (Array.isArray(ctx.body.elements) ? ctx.body.elements : [])
+      .map(sanitizeElement).filter(Boolean).slice(0, 200);
+    await Promise.all(added.map((el) => saveJson(entPath(room.code, 'elements', el.id), el)));
+    return { version: now(), added: added.length };
   },
 
   // -- presence --
@@ -513,25 +657,19 @@ const actions = {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'view');
     const clientId = s(ctx.body.clientId, 64);
     if (!clientId) fail(400, 'clientId required');
-    const data = (await loadJson(presencePath(room.code))) || { peers: {} };
-    data.peers = data.peers && typeof data.peers === 'object' ? data.peers : {};
-    const t = now();
-    for (const [id, p] of Object.entries(data.peers)) {
-      if (!p || t - (Number(p.at) || 0) > 30000) delete data.peers[id];
-    }
-    data.peers[clientId] = {
+    await saveJson(entPath(room.code, 'presence', clientId), {
       clientId, name: s(ctx.body.name, 60) || 'Guest', color: color(ctx.body.color),
-      x: num(ctx.body.x, 0, BOARD_W, 0), y: num(ctx.body.y, 0, BOARD_H, 0), at: t,
+      x: num(ctx.body.x, -100, BOARD_W, -100), y: num(ctx.body.y, -100, BOARD_H, -100), at: now(),
       voice: !!ctx.body.voice, muted: !!ctx.body.muted, speaking: !!ctx.body.speaking,
-      codeDocId: s(ctx.body.codeDocId, 64) || null, email: ctx.email || null,
-    };
-    await saveJson(presencePath(room.code), data);
-    return { peers: activePeers(data) };
+      codeDocId: s(ctx.body.codeDocId, 64) || null,
+      laser: ctx.body.laser && Number.isFinite(Number(ctx.body.laser.x))
+        ? { x: num(ctx.body.laser.x, 0, BOARD_W, 0), y: num(ctx.body.laser.y, 0, BOARD_H, 0), at: now() } : null,
+    });
+    return { peers: await loadPeers(room.code) };
   },
   async getPresence(ctx) {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'view');
-    const data = (await loadJson(presencePath(room.code))) || { peers: {} };
-    return { peers: activePeers(data) };
+    return { peers: await loadPeers(room.code) };
   },
 
   // -- chat --
@@ -539,23 +677,18 @@ const actions = {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'view');
     const text = s(ctx.body.text, MAX_MSG_TEXT);
     if (!text) fail(400, 'Message text required');
-    const chat = (await loadJson(chatPath(room.code))) || { messages: [] };
-    chat.messages = Array.isArray(chat.messages) ? chat.messages : [];
-    const lastAt = chat.messages.length ? Number(chat.messages[chat.messages.length - 1].at) || 0 : 0;
     const message = {
-      id: newId('msg'), name: s(ctx.body.name, 60) || ctx.user?.name || 'Guest',
+      id: s(ctx.body.id, 64) || newId('msg'),
+      name: s(ctx.body.name, 60) || ctx.user?.name || 'Guest',
       color: color(ctx.body.color, ctx.user?.color), text,
-      at: Math.max(now(), lastAt + 1), clientId: s(ctx.body.clientId, 64),
+      at: now(), clientId: s(ctx.body.clientId, 64),
     };
-    chat.messages.push(message);
-    chat.messages = chat.messages.slice(-MAX_MESSAGES);
-    await saveJson(chatPath(room.code), chat);
+    await saveJson(entPath(room.code, 'chat', message.id), message);
     return { message };
   },
   async getChat(ctx) {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'view');
-    const chat = (await loadJson(chatPath(room.code))) || { messages: [] };
-    const messages = Array.isArray(chat.messages) ? chat.messages : [];
+    const messages = await loadChat(room.code);
     const after = Number(ctx.body.after);
     return { messages: Number.isFinite(after) && ctx.body.after != null
       ? messages.filter((m) => Number(m.at) > after)
@@ -565,21 +698,20 @@ const actions = {
   // -- code docs --
   async codeCreate(ctx) {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'edit');
-    if (room.codeDocs.length >= MAX_CODE_DOCS) fail(409, 'Code doc limit reached for this room');
     const doc = sanitizeCodeDoc(
       { name: ctx.body.name, lang: ctx.body.lang, content: ctx.body.content },
       ctx.user?.name || ctx.body.by || '',
     );
     doc.id = newId('doc');
     doc.updatedAt = now();
-    room.codeDocs.push(doc);
-    touchBoard(room);
-    await saveRoom(room);
-    return { doc, version: room.version };
+    await saveJson(entPath(room.code, 'docs', doc.id), doc);
+    return { doc, version: now() };
   },
   async codeSave(ctx) {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'edit');
-    const doc = room.codeDocs.find((d) => d.id === s(ctx.body.id, 64));
+    const docId = s(ctx.body.id, 64);
+    const doc = (await loadJson(entPath(room.code, 'docs', docId)))
+      || room.codeDocs.find((d) => d.id === docId);
     if (!doc) fail(404, 'Code doc not found');
     const content = raw(ctx.body.content, MAX_CODE_CONTENT);
     const base = Number(ctx.body.baseUpdatedAt);
@@ -591,17 +723,17 @@ const actions = {
     if (ctx.body.lang !== undefined) doc.lang = s(ctx.body.lang, 32) || doc.lang;
     doc.updatedAt = Math.max(now(), (Number(doc.updatedAt) || 0) + 1);
     doc.updatedBy = ctx.user?.name || s(ctx.body.by, 120) || doc.updatedBy || '';
-    touchBoard(room);
-    await saveRoom(room);
-    return { doc, version: room.version, ...(conflict ? { conflict: true } : {}) };
+    await saveJson(entPath(room.code, 'docs', doc.id), doc);
+    return { doc, version: now(), ...(conflict ? { conflict: true } : {}) };
   },
   async codeDelete(ctx) {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'edit');
     const id = s(ctx.body.id, 64);
+    await deleteJson(entPath(room.code, 'docs', id));
+    const before = room.codeDocs.length;
     room.codeDocs = room.codeDocs.filter((d) => d.id !== id);
-    touchBoard(room);
-    await saveRoom(room);
-    return { version: room.version };
+    if (room.codeDocs.length !== before) { touchBoard(room); await saveRoom(room); }
+    return { version: now() };
   },
 
   // -- snapshots --
@@ -621,12 +753,17 @@ const actions = {
     if (!snap || !snap.room) fail(404, 'Snapshot not found');
     await snapshotRoom(room, 'Before restore', ctx.user?.name || ctx.body.by || '');
     const board = sanitizeBoard(snap.room);
+    await Promise.all([
+      deleteJsonPrefix(entPrefix(room.code, 'strokes')),
+      deleteJsonPrefix(entPrefix(room.code, 'elements')),
+      deleteJsonPrefix(entPrefix(room.code, 'docs')),
+    ]);
     room.strokes = board.strokes;
     room.elements = board.elements;
     room.codeDocs = board.codeDocs;
     touchBoard(room);
     await saveRoom(room);
-    return { version: room.version };
+    return { version: now() };
   },
   async deleteSnapshot(ctx) {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'edit');
@@ -762,28 +899,26 @@ const actions = {
     if (!from || !to || !type) fail(400, 'from, to and type required');
     let payloadJson;
     try { payloadJson = JSON.stringify(ctx.body.payload ?? null); } catch { fail(400, 'Invalid payload'); }
-    if (payloadJson.length > 20000) fail(400, 'Signal payload too large');
-    const data = (await loadJson(signalsPath(room.code))) || { signals: [] };
-    const t = now();
-    const signals = (Array.isArray(data.signals) ? data.signals : [])
-      .filter((sig) => t - (Number(sig.at) || 0) <= 60000);
-    const lastAt = signals.length ? Number(signals[signals.length - 1].at) || 0 : 0;
-    signals.push({
-      id: newId('sig'), from, to, type,
-      payload: ctx.body.payload ?? null, at: Math.max(t, lastAt + 1),
-    });
-    await saveJson(signalsPath(room.code), { signals: signals.slice(-500) });
-    return {};
+    if (payloadJson.length > 30000) fail(400, 'Signal payload too large');
+    const at = now();
+    const sig = { id: newId('sig'), from, to, type, payload: ctx.body.payload ?? null, at };
+    await saveJson(`${entPrefix(room.code, 'signals')}${safeId(to)}/${at}-${safeId(sig.id)}.json`, sig);
+    return { at };
   },
   async voicePoll(ctx) {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'view');
     const clientId = s(ctx.body.clientId, 64);
     if (!clientId) fail(400, 'clientId required');
     const after = Number(ctx.body.after) || 0;
-    const data = (await loadJson(signalsPath(room.code))) || { signals: [] };
-    const t = now();
-    const signals = (Array.isArray(data.signals) ? data.signals : [])
-      .filter((sig) => sig.to === clientId && Number(sig.at) > after && t - (Number(sig.at) || 0) <= 60000);
+    const list = await listJson(`${entPrefix(room.code, 'signals')}${safeId(clientId)}/`);
+    const fresh = list
+      .map((x) => ({ ...x, at: Number(idFromPath(x.pathname).split('-')[0]) || x.uploadedAt }))
+      .filter((x) => x.at > after && now() - x.at <= 90000)
+      .sort((a, z) => a.at - z.at).slice(-100);
+    const signals = (await Promise.all(fresh.map(async (x) => {
+      const v = await loadJson(x.pathname);
+      return v ? { ...v, at: x.at } : null;
+    }))).filter(Boolean);
     return { signals };
   },
 };

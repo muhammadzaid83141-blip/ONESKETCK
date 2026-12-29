@@ -20,10 +20,11 @@ function toast(msg,kind){
 async function api(action,params){
   let res;
   try{
-    res=await fetch("/api/app?action="+encodeURIComponent(action),{
-      method:"POST",credentials:"same-origin",
+    const ctl=new AbortController();const killer=setTimeout(()=>ctl.abort(),15000);
+    try{res=await fetch("/api/app?action="+encodeURIComponent(action),{
+      method:"POST",credentials:"same-origin",signal:ctl.signal,
       headers:{"Content-Type":"application/json"},body:JSON.stringify(params||{})
-    });
+    })}finally{clearTimeout(killer)}
   }catch(e){throw new Error("Network problem — check your connection and try again.")}
   let data=null; try{data=await res.json()}catch(e){}
   if(!data) throw new Error("Server not reachable yet ("+res.status+"). Please try again in a moment.");

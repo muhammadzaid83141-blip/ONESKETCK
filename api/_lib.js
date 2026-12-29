@@ -80,6 +80,7 @@ export function verifyValue(val) {
 
 // ---- Generic private JSON records (Blob in prod, memory in dev) ----
 const mem = (globalThis.__onesketchMem ||= new Map());
+const memMeta = (globalThis.__onesketchMemMeta ||= new Map());
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 
 export async function loadJson(pathname) {
@@ -92,7 +93,7 @@ export async function loadJson(pathname) {
   } catch { return null; }
 }
 export async function saveJson(pathname, obj) {
-  if (!hasBlob()) { mem.set(pathname, clone(obj)); return; }
+  if (!hasBlob()) { mem.set(pathname, clone(obj)); memMeta.set(pathname, Date.now()); return; }
   const { put } = await blob();
   await put(pathname, JSON.stringify(obj), {
     access: 'private', contentType: 'application/json', addRandomSuffix: false, allowOverwrite: true,
@@ -100,13 +101,13 @@ export async function saveJson(pathname, obj) {
 }
 export async function deleteJson(pathname) {
   if (!pathname) return;
-  if (!hasBlob()) { mem.delete(pathname); return; }
+  if (!hasBlob()) { mem.delete(pathname); memMeta.delete(pathname); return; }
   try { const { del } = await blob(); await del(pathname); } catch {}
 }
 // Delete every record under a prefix (e.g. all snapshots of a room).
 export async function deleteJsonPrefix(prefix) {
   if (!hasBlob()) {
-    for (const k of [...mem.keys()]) if (k.startsWith(prefix)) mem.delete(k);
+    for (const k of [...mem.keys()]) if (k.startsWith(prefix)) { mem.delete(k); memMeta.delete(k); }
     return;
   }
   try {
@@ -164,3 +165,30 @@ export function randCode(len = 6) {
 }
 export const newId = (prefix = 'id') =>
   prefix + '_' + Date.now().toString(36) + crypto.randomBytes(6).toString('hex');
+
+// List records under a prefix: [{pathname, uploadedAt(ms), size}].
+// Used for per-entity storage (one blob per stroke/element/message/peer/
+// signal) so concurrent writers never overwrite each other.
+export async function listJson(prefix) {
+  if (!hasBlob()) {
+    return [...mem.keys()].filter((k) => k.startsWith(prefix)).sort()
+      .map((pathname) => ({ pathname, uploadedAt: memMeta.get(pathname) || 0, size: JSON.stringify(mem.get(pathname)).length }));
+  }
+  try {
+    const { list } = await blob();
+    const out = [];
+    let cursor;
+    do {
+      const r = await list({ prefix, limit: 1000, cursor });
+      for (const b of r.blobs || []) {
+        out.push({
+          pathname: b.pathname,
+          uploadedAt: b.uploadedAt ? new Date(b.uploadedAt).getTime() : 0,
+          size: b.size || 0,
+        });
+      }
+      cursor = r.hasMore ? r.cursor : undefined;
+    } while (cursor && out.length < 5000);
+    return out;
+  } catch { return []; }
+}
