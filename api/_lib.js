@@ -9,6 +9,8 @@
 import crypto from 'node:crypto';
 
 export const hasBlob = () => !!process.env.BLOB_READ_WRITE_TOKEN;
+export const hasGoogle = () => !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+export const googleRedirectUri = () => process.env.GOOGLE_REDIRECT_URI || 'https://onesketch-app.vercel.app/api/app?action=google-callback';
 export const storageMode = () => (hasBlob() ? 'blob' : 'memory-dev');
 export const uid = (email) =>
   crypto.createHash('sha256').update(String(email).trim().toLowerCase()).digest('hex').slice(0, 32);
@@ -58,6 +60,23 @@ export function sessionEmail(req) {
 export const cookie = (val, maxAge = 30 * 86400) =>
   `os_session=${encodeURIComponent(val)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 export const clearCookie = () => cookie('', 0);
+
+// ---- Signed short-lived values (OAuth state + PKCE verifier cookie) ----
+export function signValue(obj) {
+  const payload = Buffer.from(JSON.stringify(obj)).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret()).update(payload).digest('base64url');
+  return payload + '.' + sig;
+}
+export function verifyValue(val) {
+  const [payload, sig] = String(val || '').split('.');
+  if (!payload || !sig) return null;
+  const expect = crypto.createHmac('sha256', secret()).update(payload).digest('base64url');
+  if (sig.length !== expect.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expect))) return null;
+  try {
+    const d = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    return d.exp && d.exp < Date.now() ? null : d;
+  } catch { return null; }
+}
 
 // ---- Generic private JSON records (Blob in prod, memory in dev) ----
 const mem = (globalThis.__onesketchMem ||= new Map());

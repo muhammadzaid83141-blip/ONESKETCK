@@ -317,7 +317,17 @@ function renderMarkdown(src){
   return html||"<p class='muted'>Nothing to preview.</p>";
 }
 /* ---------------- Router ---------------- */
+let authParamHandled=false;
+function handleAuthParam(){
+  if(authParamHandled)return;authParamHandled=true;
+  const q=new URLSearchParams(location.search);const a=q.get("auth");if(!a)return;
+  history.replaceState(null,"",location.pathname+location.hash);
+  if(a==="google-ok"){userChecked=false;ensureUser(true).then(()=>toast("Welcome"+(user?", "+user.name:"")+"! Logged in with Google.","ok"))}
+  else if(a==="google-pending")toast("Google login setup is finishing — email login and guest work now.","err");
+  else if(a==="error")toast("Google login did not complete. Please try again.","err");
+}
 async function route(){
+  handleAuthParam();
   cleanupRoom();
   const hash=location.hash||"#/";
   const parts=hash.replace(/^#\//,"").split("/");

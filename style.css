@@ -50,6 +50,10 @@ p{line-height:1.5}
 .btn:hover{transform:translateY(-1px)}
 .btn:active{transform:translateY(0)}
 .btn.primary{background:linear-gradient(135deg,var(--blue2),var(--lav2));color:#26305e;border-color:rgba(255,255,255,.95)}
+.btn.google{display:inline-flex;align-items:center;justify-content:center;gap:10px;background:rgba(255,255,255,.82);color:#26305e;font-weight:700}
+.or-divider{display:flex;align-items:center;gap:12px;margin:16px 0 4px;color:var(--muted,#5a6690);font-size:13px}
+.or-divider::before,.or-divider::after{content:"";flex:1;height:1px;background:rgba(90,102,144,.35)}
+.avatar-img{width:40px;height:40px;border-radius:50%;object-fit:cover;box-shadow:0 3px 10px rgba(0,0,0,.18)}
 .btn.danger{background:linear-gradient(135deg,#ffd7de,#ffb9c6);color:#8c1f33}
 .btn.small{padding:6px 12px;font-size:13px}
 .btn:disabled{opacity:.5;cursor:not-allowed;transform:none}

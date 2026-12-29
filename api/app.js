@@ -1,11 +1,15 @@
 // ONESKETCH API — single handler, action from ?action= or body.action.
-// All POST JSON except health/me (GET allowed). Same-origin, no CORS.
+// All POST JSON except health/me/auth-config (GET allowed) and the Google
+// OAuth redirects google-start/google-callback (GET, 302). No OTP login.
+// Same-origin, no CORS.
 // Records are whole JSON blobs (see _lib.js): concurrent writers to the
 // same room/chat/presence record have a last-write-wins race window.
+import crypto from 'node:crypto';
 import {
   storageMode, uid, hashPw, checkPw, signSession, sessionEmail, cookie,
   clearCookie, loadJson, saveJson, deleteJson, deleteJsonPrefix,
-  json, readBody, randCode, newId,
+  json, readBody, randCode, newId, hasGoogle, googleRedirectUri,
+  signValue, verifyValue,
 } from './_lib.js';
 
 // ---- limits ----
@@ -108,7 +112,8 @@ const saveTeam = (t) => saveJson(teamPath(t.id), t);
 function publicUser(u) {
   if (!u) return null;
   return {
-    email: u.email, name: u.name, color: u.color, createdAt: u.createdAt,
+    email: u.email, name: u.name, color: u.color, picture: u.picture || null,
+    google: !!(u.auth && u.auth.google), hasPassword: !!u.pw, createdAt: u.createdAt,
     rooms: Array.isArray(u.rooms) ? u.rooms : [],
     teams: Array.isArray(u.teams) ? u.teams : [],
   };
@@ -219,7 +224,10 @@ const roomPayload = (room, access) => ({
 // ---- actions ----
 const actions = {
   async health() {
-    return { storage: storageMode(), version: 1 };
+    return { storage: storageMode(), version: 1, google: hasGoogle() ? 'configured' : 'pending-keys', otp: 'not-used' };
+  },
+  async 'auth-config'() {
+    return { google: hasGoogle(), password: true, guest: true };
   },
 
   // -- auth --
@@ -231,7 +239,8 @@ const actions = {
     if (!name) fail(400, 'Name required');
     if (!validEmail(email)) fail(400, 'Valid email required');
     if (password.length < 6) fail(400, 'Password must be at least 6 characters');
-    if (await loadUser(email)) fail(409, 'An account with this email already exists');
+    const existing = await loadUser(email);
+    if (existing) fail(409, existing.pw ? 'An account with this email already exists' : 'This email uses Google login. Tap Continue with Google.');
     const user = {
       email, name, color: color(body.color), pw: hashPw(password),
       createdAt: now(), rooms: [], teams: [],
@@ -243,6 +252,7 @@ const actions = {
   async login(ctx) {
     const email = s(ctx.body.email, 200).toLowerCase();
     const user = await loadUser(email);
+    if (user && !user.pw) fail(401, 'This account uses Google login. Tap Continue with Google.');
     if (!user || !checkPw(raw(ctx.body.password, 200), user.pw)) fail(401, 'Wrong email or password');
     ctx.res.setHeader('Set-Cookie', cookie(signSession(email)));
     return { user: publicUser(user) };
@@ -267,7 +277,7 @@ const actions = {
   },
   async changePassword(ctx) {
     const user = ctx.requireUser();
-    if (!checkPw(raw(ctx.body.current, 200), user.pw)) fail(401, 'Current password is wrong');
+    if (user.pw && !checkPw(raw(ctx.body.current, 200), user.pw)) fail(401, 'Current password is wrong');
     const next = raw(ctx.body.next, 200);
     if (next.length < 6) fail(400, 'Password must be at least 6 characters');
     user.pw = hashPw(next);
@@ -276,7 +286,11 @@ const actions = {
   },
   async deleteAccount(ctx) {
     const user = ctx.requireUser();
-    if (!checkPw(raw(ctx.body.password, 200), user.pw)) fail(401, 'Password is wrong');
+    if (user.pw) {
+      if (!checkPw(raw(ctx.body.password, 200), user.pw)) fail(401, 'Password is wrong');
+    } else if (raw(ctx.body.password, 200) !== 'DELETE') {
+      fail(401, 'Type DELETE to delete your Google account');
+    }
     await deleteJson(userPath(user.email));
     ctx.res.setHeader('Set-Cookie', clearCookie());
     return {};
@@ -798,6 +812,99 @@ async function forgetTeam(email, teamId) {
   }
 }
 
+
+// ---- Google login (OAuth authorization code + PKCE, no OTP) ----
+// Reuses SYLLABIXAI's proven flow. Needs GOOGLE_CLIENT_ID +
+// GOOGLE_CLIENT_SECRET env vars and this exact authorized redirect URI in
+// Google Cloud Console: https://onesketch-app.vercel.app/api/app?action=google-callback
+// Until the keys exist, google-start honestly redirects to a pending notice
+// and email/password + guest keep working.
+const USER_COLORS = ['#5b7fd9', '#7a5fd0', '#e05a8a', '#2e9e6b', '#e8912d', '#2aa5b8', '#d6455a', '#8a6d1f'];
+function redirect(res, url, cookies) {
+  if (cookies) res.setHeader('Set-Cookie', cookies);
+  res.statusCode = 302;
+  res.setHeader('Location', url);
+  res.end();
+}
+async function upsertGoogleUser(email, { sub, name, picture }) {
+  let user = await loadUser(email);
+  const isNew = !user;
+  if (isNew) {
+    const seed = [...email].reduce((a, c) => a + c.charCodeAt(0), 0);
+    user = {
+      email, name: name || email.split('@')[0], color: USER_COLORS[seed % USER_COLORS.length],
+      picture: picture || null, pw: null, createdAt: now(), rooms: [], teams: [], auth: {},
+    };
+  } else {
+    if (!Array.isArray(user.rooms)) user.rooms = [];
+    if (!Array.isArray(user.teams)) user.teams = [];
+    if (name && !user.name) user.name = name;
+    if (picture && !user.picture) user.picture = picture;
+    if (!user.auth || typeof user.auth !== 'object') user.auth = {};
+  }
+  user.auth.google = {
+    sub: sub || email,
+    linkedAt: (user.auth.google && user.auth.google.linkedAt) || now(),
+    lastLoginAt: now(),
+  };
+  await saveUser(user);
+  return { user, isNew };
+}
+async function handleGoogle(req, res, action, url) {
+  const clearState = 'os_oauth=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0';
+  if (action === 'google-start') {
+    if (!hasGoogle()) return redirect(res, '/?auth=google-pending#/login');
+    const state = crypto.randomBytes(24).toString('base64url');
+    const verifier = crypto.randomBytes(32).toString('base64url');
+    const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+    const stateCookie = 'os_oauth=' + encodeURIComponent(signValue({ state, verifier, exp: Date.now() + 10 * 60e3 }))
+      + '; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600';
+    const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
+      client_id: process.env.GOOGLE_CLIENT_ID, redirect_uri: googleRedirectUri(),
+      response_type: 'code', scope: 'openid email profile', state,
+      code_challenge: challenge, code_challenge_method: 'S256',
+      prompt: 'select_account', access_type: 'online',
+    }).toString();
+    return redirect(res, authUrl, [stateCookie]);
+  }
+  // google-callback
+  try {
+    if (!hasGoogle()) return redirect(res, '/?auth=google-pending#/login', [clearState]);
+    const q = Object.fromEntries(url.searchParams.entries());
+    if (q.error) return redirect(res, '/?auth=error&reason=google-denied#/login', [clearState]);
+    const cookieMatch = ((req.headers && req.headers.cookie) || '').match(/(?:^|;\s*)os_oauth=([^;]+)/);
+    const saved = cookieMatch ? verifyValue(decodeURIComponent(cookieMatch[1])) : null;
+    if (!saved || !q.state || saved.state !== q.state || !q.code) {
+      return redirect(res, '/?auth=error&reason=state#/login', [clearState]);
+    }
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code: String(q.code), client_id: process.env.GOOGLE_CLIENT_ID,
+        client_secret: process.env.GOOGLE_CLIENT_SECRET, redirect_uri: googleRedirectUri(),
+        grant_type: 'authorization_code', code_verifier: saved.verifier,
+      }).toString(),
+      signal: AbortSignal.timeout(15000),
+    });
+    const tok = await tokenRes.json().catch(() => ({}));
+    if (!tokenRes.ok || !tok.access_token) return redirect(res, '/?auth=error&reason=google-token#/login', [clearState]);
+    const infoRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+      headers: { authorization: 'Bearer ' + tok.access_token }, signal: AbortSignal.timeout(15000),
+    });
+    const info = await infoRes.json().catch(() => ({}));
+    const email = s(info.email, 200).toLowerCase();
+    if (!infoRes.ok || !validEmail(email) || info.email_verified === false) {
+      return redirect(res, '/?auth=error&reason=google-email#/login', [clearState]);
+    }
+    await upsertGoogleUser(email, {
+      sub: s(info.sub, 128), name: s(info.name, 60), picture: s(info.picture, 500),
+    });
+    return redirect(res, '/?auth=google-ok#/dashboard', [clearState, cookie(signSession(email))]);
+  } catch {
+    return redirect(res, '/?auth=error&reason=google-failed#/login', [clearState]);
+  }
+}
+
 // ---- handler ----
 export default async function handler(req, res) {
   try {
@@ -809,8 +916,11 @@ export default async function handler(req, res) {
     let body = {};
     if (method === 'POST') body = (await readBody(req)) || {};
     const action = s(url.searchParams.get('action') || body.action, 64);
+    if (action === 'google-start' || action === 'google-callback') {
+      return await handleGoogle(req, res, action, url);
+    }
     if (!action || !actions[action]) return json(res, 400, { ok: false, error: 'Unknown action' });
-    if (method !== 'POST' && action !== 'health' && action !== 'me') {
+    if (method !== 'POST' && action !== 'health' && action !== 'me' && action !== 'auth-config') {
       return json(res, 405, { ok: false, error: 'Use POST for this action' });
     }
     // A session only counts if the account still exists (deleted accounts

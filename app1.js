@@ -45,6 +45,8 @@ async function copyText(txt,label){
 function downloadBlob(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000)}
 function initial(name){return esc((name||"?").trim().charAt(0).toUpperCase()||"?")}
 function avatarHTML(name,color,extra){return '<span class="avatar '+(extra||"")+'" style="background:'+esc(color||"#5b7fd9")+'" title="'+esc(name||"Guest")+'">'+initial(name)+"</span>"}
+const GOOGLE_G='<svg width="19" height="19" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>';
+function googleBtnHTML(style){return '<a class="btn google" href="/api/app?action=google-start"'+(style?' style="'+style+'"':"")+'>'+GOOGLE_G+'Continue with Google</a>'}
 function topbar(){
   return '<header class="topbar glass"><a class="logo" href="#/"><img src="/icon.svg" alt="">ONESKETCH</a><span class="spacer"></span>'
     +'<a class="btn small" href="#/dashboard">Dashboard</a><a class="btn small" href="#/teams">Teams</a>'
@@ -84,7 +86,7 @@ async function viewHome(){
     +'<p class="tagline">Draw, write, map, chat, talk and code — together, live, on one simple board for everyone.</p>'
     +'<div class="hero-actions"><button class="btn primary" id="create" style="font-size:17px;padding:14px 30px">+ Create room</button>'
     +(user?'<a class="btn" href="#/dashboard" style="font-size:17px;padding:14px 30px">My dashboard</a>'
-          :'<a class="btn" href="#/login" style="font-size:17px;padding:14px 30px">Log in</a>')+"</div>"
+          :googleBtnHTML("font-size:17px;padding:14px 30px")+'<a class="btn" href="#/login" style="font-size:17px;padding:14px 30px">Log in</a>')+"</div>"
     +'<form class="joinbox" id="joinf"><input class="field" id="joincode" maxlength="12" placeholder="ROOM CODE" aria-label="Room code">'
     +'<button class="btn primary" type="submit">Join</button></form>'
     +'<p class="muted small">No sign-up needed to sketch. Share the room code and friends join in seconds.</p></section>'
@@ -110,6 +112,8 @@ async function viewLogin(){
   const render=()=>{
     $("#app").innerHTML=topbar()+'<main class="wrap"><div class="card glass center-box">'
       +'<h2 style="text-align:center">Welcome to ONESKETCH</h2>'
+      +googleBtnHTML("width:100%;padding:13px;box-sizing:border-box")
+      +'<div class="or-divider"><span>or</span></div>'
       +'<div class="tabs"><button class="btn'+(tab==="login"?" primary":"")+'" id="t-login">Log in</button>'
       +'<button class="btn'+(tab==="signup"?" primary":"")+'" id="t-signup">Create account</button></div>'
       +(tab==="signup"?'<label class="lbl">Name</label><input class="field" id="f-name" maxlength="40" autocomplete="name" placeholder="Your name">':"")
@@ -262,18 +266,18 @@ async function viewAccount(){
       +'<a class="btn primary" href="#/login">Log in / Create account</a></div></main>';return;
   }
   $("#app").innerHTML=topbar()+'<main class="wrap"><div class="card glass center-box"><h2>Account</h2>'
-    +'<div class="row">'+avatarHTML(user.name,user.color||myColor)+'<div><b>'+esc(user.name)+'</b><div class="muted small">'+esc(user.email)+"</div></div></div>"
+    +'<div class="row">'+(user.picture?'<img class="avatar-img" src="'+esc(user.picture)+'" alt="" referrerpolicy="no-referrer">':avatarHTML(user.name,user.color||myColor))+'<div><b>'+esc(user.name)+'</b><div class="muted small">'+esc(user.email)+(user.google?' · Google account':"")+"</div></div></div>"
     +'<label class="lbl">Name</label><input class="field" id="ac-name" maxlength="40" value="'+esc(user.name)+'">'
     +'<label class="lbl">Colour</label><div class="swatches" id="ac-sw">'
     +COLORS.map(c=>'<button type="button" class="swatch'+(c===(user.color||myColor)?" sel":"")+'" data-c="'+c+'" style="background:'+c+'" aria-label="colour"></button>').join("")+"</div>"
     +'<button class="btn primary" id="ac-save" style="width:100%;margin-top:18px">Save profile</button>'
-    +'<h3 style="margin-top:28px">Change password</h3>'
-    +'<label class="lbl">Current password</label><input class="field" id="ac-cur" type="password" autocomplete="current-password">'
+    +'<h3 style="margin-top:28px">'+(user.hasPassword?"Change password":"Set a password (optional)")+'</h3>'
+    +(user.hasPassword?'<label class="lbl">Current password</label><input class="field" id="ac-cur" type="password" autocomplete="current-password">':"")
     +'<label class="lbl">New password</label><input class="field" id="ac-next" type="password" autocomplete="new-password">'
-    +'<button class="btn" id="ac-pass" style="width:100%;margin-top:14px">Change password</button>'
+    +'<button class="btn" id="ac-pass" style="width:100%;margin-top:14px">'+(user.hasPassword?"Change password":"Set password")+'</button>'
     +'<button class="btn" id="ac-out" style="width:100%;margin-top:26px">Log out</button>'
     +'<h3 style="margin-top:28px;color:var(--danger)">Danger zone</h3>'
-    +'<label class="lbl">Password to delete account</label><input class="field" id="ac-delpass" type="password" autocomplete="current-password">'
+    +'<label class="lbl">'+(user.hasPassword?"Password to delete account":"Type DELETE to delete account")+'</label><input class="field" id="ac-delpass" type="'+(user.hasPassword?"password":"text")+'" autocomplete="current-password" placeholder="'+(user.hasPassword?"":"DELETE")+'">'
     +'<button class="btn danger" id="ac-del" style="width:100%;margin-top:14px">Delete my account</button>'
     +"</div></main>";
   let color=user.color||myColor;
@@ -282,8 +286,8 @@ async function viewAccount(){
   $("#ac-save").onclick=async()=>{try{const d=await api("updateProfile",{name:$("#ac-name").value.trim(),color});
     user=d.user||user;myName=user.name;myColor=color;store.set("os_name",myName);store.set("os_color",myColor);
     toast("Profile saved.","ok");viewAccount()}catch(e){toast(e.message,"err")}};
-  $("#ac-pass").onclick=async()=>{try{await api("changePassword",{current:$("#ac-cur").value,next:$("#ac-next").value});
-    toast("Password changed.","ok");$("#ac-cur").value="";$("#ac-next").value=""}catch(e){toast(e.message,"err")}};
+  $("#ac-pass").onclick=async()=>{try{await api("changePassword",{current:$("#ac-cur")?$("#ac-cur").value:"",next:$("#ac-next").value});
+    toast("Password saved.","ok");if($("#ac-cur"))$("#ac-cur").value="";$("#ac-next").value="";userChecked=false;await ensureUser(true)}catch(e){toast(e.message,"err")}};
   $("#ac-out").onclick=async()=>{try{await api("logout",{})}catch(e){}user=null;userChecked=true;toast("Logged out.","ok");location.hash="#/"};
   $("#ac-del").onclick=async()=>{
     if(!confirm("Delete your account permanently?"))return;
