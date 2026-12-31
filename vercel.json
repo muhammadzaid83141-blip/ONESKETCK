@@ -24,7 +24,7 @@
           "value": "public, max-age=0, must-revalidate"
         }
       ],
-      "source": "/(app1|app2|app3|app4|app5).js"
+      "source": "/(app1|app2|app3|app4|app5|app6).js"
     },
     {
       "headers": [
@@ -33,7 +33,7 @@
           "value": "public, max-age=0, must-revalidate"
         }
       ],
-      "source": "/(style.css|index.html)"
+      "source": "/(style.css|app6.css|templates.css|index.html|sw.js)"
     },
     {
       "source": "/(og-image.png|icon.svg|icon-180.png|icon-192.png|icon-512.png)",
@@ -59,6 +59,24 @@
         {
           "key": "Cache-Control",
           "value": "public, max-age=86400, stale-while-revalidate=604800"
+        }
+      ]
+    },
+    {
+      "source": "/(templates|pricing|launch).html",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600, stale-while-revalidate=86400"
+        }
+      ]
+    },
+    {
+      "source": "/templates/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600, stale-while-revalidate=86400"
         }
       ]
     }

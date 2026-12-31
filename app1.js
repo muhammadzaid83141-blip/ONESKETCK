@@ -50,6 +50,7 @@ const GOOGLE_G='<svg width="19" height="19" viewBox="0 0 48 48" aria-hidden="tru
 function googleBtnHTML(style){return '<a class="btn google" href="/api/app?action=google-start"'+(style?' style="'+style+'"':"")+'>'+GOOGLE_G+'Continue with Google</a>'}
 function topbar(){
   return '<header class="topbar glass"><a class="logo" href="#/"><img src="/icon.svg" alt="">ONESKETCH</a><span class="spacer"></span>'
+    +'<a class="btn small" href="/templates.html">Templates</a><a class="btn small" href="/pricing.html">Pricing</a>'
     +'<a class="btn small" href="#/dashboard">Dashboard</a><a class="btn small" href="#/teams">Teams</a>'
     +(user?'<a class="btn small" href="#/account">'+initial(user.name)+" "+esc(user.name)+"</a>"
           :'<a class="btn small primary" href="#/login">Log in</a>')+"</header>";
@@ -92,7 +93,7 @@ async function viewHome(){
     +'<button class="btn primary" type="submit">Join</button></form>'
     +'<p class="muted small">No sign-up needed to sketch. Share the room code and friends join in seconds.</p></section>'
     +'<section class="tiles">'+tiles.map(t=>'<div class="tile glass-soft"><span class="ic">'+t[0]+"</span><b>"+t[1]+"</b><span>"+t[2]+"</span></div>").join("")+"</section>"
-    +"<footer>ONESKETCH — one board, everyone together. Made for ideas, classes, teams and friends.</footer></main>";
+    +"<footer>ONESKETCH — one board, everyone together. Made for ideas, classes, teams and friends.<br><a href=\"/templates.html\">Template gallery</a> · <a href=\"/pricing.html\">Pricing</a> · <a href=\"/launch.html\">Launch kit</a></footer></main>";
   $("#create").onclick=async e=>{
     const b=e.currentTarget;b.disabled=true;b.textContent="Creating…";
     try{await askGuestName();const d=await api("createRoom",{name:"Untitled board",visibility:"open"});

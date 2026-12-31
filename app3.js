@@ -66,6 +66,7 @@ function openPanel(name){
   else if(name==="code")renderCodePanel(host);
   else if(name==="save")renderSavePanel(host);
   else if(["share","boardai","present","session"].includes(name))openFeaturePanel(name,host);
+  else if(["ai","classroom","pro","app"].includes(name)){if(window.OSPro)OSPro.renderPanel(name,host);else host.innerHTML=""}
 }
 function panelShell(host,cls,title,body){
   host.innerHTML='<section class="panel glass '+cls+'"><button class="close-x" id="panel-close" aria-label="Close">✕</button><h3>'+title+"</h3>"+body+"</section>";
@@ -102,6 +103,12 @@ function renderToolsPanel(host){
     +'<button class="tool" id="t-session">⏱ Timer &amp; voting</button>'
     +'<button class="tool" id="t-share">🔗 Share link &amp; QR</button>'
     +'<button class="tool" id="t-video">🎬 Export video</button></div>'
+    +'<div class="toolgroup">Smart &amp; classroom</div><div class="toolgrid">'
+    +'<button class="tool" id="t-ai">🧠 Summary, clean-up &amp; voice notes</button>'
+    +'<button class="tool" id="t-classroom">🎓 Classroom mode</button></div>'
+    +'<div class="toolgroup">Pro board &amp; app</div><div class="toolgrid">'
+    +'<button class="tool" id="t-pro">🛠️ Layers, comments &amp; components</button>'
+    +'<button class="tool" id="t-app">📱 Install app &amp; offline</button></div>'
     +'<div class="toolgroup">Board</div><div class="toolgrid">'
     +'<button class="tool" id="t-clear">🧹 Clear board</button>'
     +'<button class="tool" id="t-png">⬇ Download PNG</button></div>'
@@ -123,6 +130,10 @@ function renderToolsPanel(host){
   $("#t-session").onclick=()=>openPanel("session");
   $("#t-share").onclick=()=>openPanel("share");
   $("#t-video").onclick=()=>loadFeatures().then(f=>f.exportVideo()).catch(e=>toast(e.message,"err"));
+  $("#t-ai").onclick=()=>openPanel("ai");
+  $("#t-classroom").onclick=()=>openPanel("classroom");
+  $("#t-pro").onclick=()=>openPanel("pro");
+  $("#t-app").onclick=()=>openPanel("app");
   $("#t-image").onclick=()=>$("#t-imagefile").click();
   $("#t-imagefile").onchange=async e=>{
     const f=e.target.files[0];if(!f)return;
@@ -282,6 +293,7 @@ function renderBoardCanvas(){
   for(let x=20;x<BW;x+=40)for(let y=20;y<BH;y+=40){ctx.beginPath();ctx.arc(x,y,2,0,7);ctx.fill()}
   const byId=id=>R.board.elements.find(e=>e.id===id);
   R.board.elements.forEach(el=>{
+    if(el.hidden)return;
     ctx.save();
     if(el.type==="connector"){
       const a=byId(el.fromId),b=byId(el.toId);
@@ -300,7 +312,7 @@ function renderBoardCanvas(){
   });
   R.board.strokes.forEach(s=>drawStroke(ctx,s));
   R.board.elements.forEach(el=>{
-    if(["connector","arrow","line"].includes(el.type))return;
+    if(el.hidden||["connector","arrow","line"].includes(el.type))return;
     ctx.save();const w=el.w||220,h=el.h||120;
     ctx.font="20px system-ui,sans-serif";ctx.textBaseline="top";
     const rr=(x,y,ww,hh,r)=>{ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+ww,y,x+ww,y+hh,r);

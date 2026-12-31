@@ -1,0 +1,83 @@
+/* ONESKETCH Pro module (app6) — powder blue + soft lavender glass,
+   matching style.css tokens. Loaded alongside style.css. */
+
+/* panel scaffolding */
+.os-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding-right:2px}
+.os-sec{margin:0 0 18px;padding:14px;border-radius:16px;
+  background:linear-gradient(145deg,rgba(255,255,255,.62),rgba(230,222,252,.42));
+  border:1px solid rgba(255,255,255,.9);box-shadow:inset 0 1px 0 #fff,0 6px 18px rgba(91,90,180,.10)}
+.os-sec h4{margin:0 0 8px;font-size:15px}
+.os-sec .field{margin-top:2px}
+.os-list{display:flex;flex-direction:column}
+.os-row{display:flex;align-items:center;gap:10px;padding:9px 2px;
+  border-bottom:1px solid rgba(255,255,255,.65)}
+.os-row:last-child{border-bottom:none}
+.os-badge{display:inline-block;font-size:11px;font-weight:850;letter-spacing:.05em;
+  text-transform:uppercase;padding:3px 10px;border-radius:999px;
+  background:linear-gradient(135deg,var(--blue,#bfe3f2),var(--lav,#e6defc));color:#33507e;
+  border:1px solid #fff;vertical-align:middle}
+.os-banner{padding:12px 14px;border-radius:14px;font-weight:650;font-size:14px;line-height:1.45;
+  background:linear-gradient(135deg,rgba(191,227,242,.75),rgba(230,222,252,.75));
+  border:1px solid #fff;color:var(--ink,#2e2a4f);margin:0 0 14px}
+.os-summary{white-space:pre-wrap;background:rgba(255,255,255,.78);border:1px solid #fff;
+  border-radius:14px;padding:12px 14px;margin:10px 0;line-height:1.55;font-size:14px;
+  box-shadow:inset 0 1px 4px rgba(91,90,180,.08)}
+.os-iconbtn{flex:none;width:34px;height:34px;border-radius:10px;border:1px solid rgba(255,255,255,.95);
+  background:rgba(255,255,255,.75);font-size:14px;display:inline-flex;align-items:center;
+  justify-content:center;color:var(--ink,#2e2a4f);box-shadow:0 3px 9px rgba(91,90,180,.14)}
+.os-iconbtn:disabled{opacity:.38;cursor:not-allowed}
+.os-iconbtn:not(:disabled):hover{background:#fff}
+
+/* layers */
+.os-layer{cursor:pointer;border-radius:10px;padding-left:8px;padding-right:4px}
+.os-layer:hover{background:rgba(255,255,255,.55)}
+.os-layer.sel{background:linear-gradient(135deg,rgba(191,227,242,.8),rgba(230,222,252,.8));
+  outline:2px solid var(--accent,#5b7fd9);outline-offset:-2px}
+.os-layer.hidden-el .os-layer-name{opacity:.45;text-decoration:line-through}
+.os-layer-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:13.5px;font-weight:650}
+.el.os-locked-el{outline:2px dashed rgba(122,95,208,.55);outline-offset:2px}
+
+/* comments */
+.os-comment.resolved{opacity:.62}
+#commenthost{position:absolute;inset:0;pointer-events:none;z-index:40}
+.comment-pin{position:absolute;transform:translate(-50%,-100%);pointer-events:auto;
+  width:44px;height:44px;border-radius:50% 50% 50% 6px;border:3px solid #fff;
+  font-size:19px;line-height:1;display:flex;align-items:center;justify-content:center;
+  box-shadow:0 8px 20px rgba(60,54,120,.35);cursor:pointer;color:#fff;
+  transition:transform .12s ease}
+.comment-pin:hover{transform:translate(-50%,-108%) scale(1.08)}
+.comment-pin.resolved{opacity:.55;filter:saturate(.4)}
+
+/* zoom control */
+.zoomctl{position:absolute;left:12px;top:12px;z-index:73;display:flex;align-items:center;gap:2px;
+  padding:4px;border-radius:999px}
+.zoomctl button{border:none;background:transparent;color:var(--ink,#2e2a4f);font-weight:850;
+  min-width:40px;height:40px;border-radius:999px;font-size:19px;padding:0 8px}
+.zoomctl button:hover{background:rgba(255,255,255,.75)}
+.zoomctl #os-zoom-pct{font-size:13px;min-width:58px;color:var(--muted,#6d6890)}
+
+/* classroom lock veil */
+#os-lockveil{position:absolute;inset:0;z-index:65;pointer-events:auto;
+  background:rgba(230,222,252,.16)}
+.os-lockbanner{position:absolute;top:64px;left:50%;transform:translateX(-50%);
+  max-width:min(92%,520px);padding:11px 18px;border-radius:999px;text-align:center;
+  font-weight:750;font-size:13.5px;color:var(--ink,#2e2a4f)}
+
+/* pricing page */
+.os-pricing{max-width:960px;margin:0 auto;padding:8px 4px 30px}
+.os-price-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));
+  gap:16px;margin-top:20px}
+.os-price-card{padding:22px;display:flex;flex-direction:column;gap:8px}
+.os-price-card h3{margin:0}
+.os-price{font-size:34px;font-weight:900;color:#2e2a4f;line-height:1.1}
+.os-price-card ul{margin:6px 0 14px;padding-left:20px;line-height:1.75;color:#4c4775;flex:1}
+
+@media (max-width:640px){
+  .zoomctl{left:8px;top:8px}
+  .zoomctl button{min-width:36px;height:36px;font-size:17px}
+  .zoomctl #os-zoom-pct{min-width:50px;font-size:12px}
+  .os-lockbanner{top:56px;border-radius:18px}
+  .comment-pin{width:40px;height:40px;font-size:17px}
+  .os-sec{padding:12px}
+}

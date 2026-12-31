@@ -82,7 +82,7 @@ function applySync(d,force){
   }
   const bump=(kind,items)=>{for(const it of items||[])if(it._ts>room.since[kind])room.since[kind]=it._ts};
   bump("strokes",d.strokes);bump("elements",d.elements);bump("docs",d.codeDocs);bump("chat",d.chat);
-  bump("state",d.state);bump("votes",d.votes);
+  bump("state",d.state);bump("votes",d.votes);bump("comments",d.comments);bump("hands",d.hands);bump("submissions",d.submissions);
   if(d.state&&d.state.length){const st=d.state.map(({_ts,...x})=>x).find(x=>x.id==="main");
     if(st)room.roomState=st}
   if(d.votes&&d.votes.length){
@@ -144,6 +144,7 @@ function applySync(d,force){
     if(room.panel==="voice")renderVoiceList();
     if(room.panel==="code")renderCodeTabs();
   }
+  if(window.OSPro)OSPro.onSync(d);
   if(room.voice.on){
     syncVoicePeers();
     if(d.signals&&d.signals.length)handleVoiceSignals(d.signals);
@@ -737,6 +738,11 @@ async function route(){
     else if(parts[0]==="teams")await viewTeams();
     else if(parts[0]==="account")await viewAccount();
     else if(parts[0]==="room"&&parts[1])await viewRoom(decodeURIComponent(parts[1]));
+    else if(parts[0]==="template"&&parts[1]){await ensureUser();await askGuestName();
+      if(window.OSPro)await OSPro.handleTemplateRoute(decodeURIComponent(parts[1]));else await viewHome()}
+    else if(parts[0]==="pricing"){await ensureUser();
+      $("#app").innerHTML=topbar()+'<main class="wrap"><div id="pricinghost"></div></main>';
+      if(window.OSPro)OSPro.renderPricing($("#pricinghost"))}
     else await viewHome();
   }catch(e){
     $("#app").innerHTML='<main class="wrap"><div class="card glass center-box" style="text-align:center"><h2>Something went wrong</h2><p class="muted">'

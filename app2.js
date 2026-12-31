@@ -24,12 +24,13 @@ async function viewRoom(code){
      tool:"move",place:null,penColor:"#3c3663",penSize:5,elColor:STICKY[0],
      selected:null,drawing:null,dragging:null,editing:false,dirty:false,
      peers:[],cursor:{x:-100,y:-100},timers:[],panel:null,chatAfter:0,chat:[],unread:0,
-     since:{strokes:0,elements:0,docs:0,chat:0,legacy:0,state:0,votes:0},roomState:d.state||null,votes:d.votes||[],syncTimer:null,syncBusy:false,syncFails:0,
+     since:{strokes:0,elements:0,docs:0,chat:0,legacy:0,state:0,votes:0,comments:0,hands:0,submissions:0},roomState:d.state||null,votes:d.votes||[],comments:d.comments||[],hands:d.hands||[],submissions:d.submissions||[],syncTimer:null,syncBusy:false,syncFails:0,
      presenceDirty:true,lastPresenceAt:0,pending:{},laser:null,codeDirty:false,
      codeDocId:null,voice:{on:false,muted:false,stream:null,pcs:{},audios:{},after:0,speaking:false,level:0,status:{},seenAt:{}},
      scale:0.5,teams:[]};
   R.board.strokes=R.board.strokes||[];R.board.elements=R.board.elements||[];R.board.codeDocs=R.board.codeDocs||[];
   renderRoomShell();fitBoard();redrawStrokes();renderElements();renderWires();
+  if(window.OSPro)OSPro.onRoomOpen();
   window.addEventListener("resize",fitBoard);
   startSync();
   if(user)api("listTeams",{}).then(t=>{if(R)R.teams=t.teams||[]}).catch(()=>{});
@@ -124,10 +125,14 @@ function toggleFullscreen(){
 function fitBoard(){
   if(!R)return;const wrap=$("#boardwrap"),board=$("#board");if(!wrap||!board)return;
   const w=wrap.clientWidth,h=wrap.clientHeight;
-  R.scale=Math.min(w/BW,h/BH);
+  // Cover, not contain: the board fills the whole screen edge-to-edge
+  // (pan/zoom reaches any cropped edge). Only icons overlay it.
+  R.scale=Math.max(w/BW,h/BH);
   board.style.transform="translate(-50%,-50%) scale("+R.scale+")";
+  if(window.OSPro&&(OSPro.view.k!==1||OSPro.view.x||OSPro.view.y))OSPro.applyView();
 }
 function boardPoint(e){
+  if(window.OSPro)return OSPro.toBoard(e.clientX,e.clientY);
   const r=$("#board").getBoundingClientRect();
   return {x:Math.max(0,Math.min(BW,(e.clientX-r.left)/R.scale)),
           y:Math.max(0,Math.min(BH,(e.clientY-r.top)/R.scale))};
@@ -173,7 +178,7 @@ function shapeBg(el){
 function elementHTML(el){
   const sel=R.selected===el.id?" selected":"";
   const base='class="el el-'+esc(el.type)+sel+'" data-id="'+esc(el.id)+'" style="left:'+el.x+"px;top:"+el.y+"px;width:"+(el.w||220)+"px;height:"+(el.h||120)+"px;"
-    +(el.fontSize?"font-size:"+el.fontSize+"px;":"");
+    +(el.fontSize?"font-size:"+el.fontSize+"px;":"")+(el.z?"z-index:"+el.z+";":"");
   let inner="";
   if(el.type==="sticky")inner=esc(el.text||"");
   else if(el.type==="text")inner='<span style="white-space:pre-wrap">'+esc(el.text||"Text")+"</span>";
@@ -204,8 +209,8 @@ function elementHTML(el){
 }
 function renderElements(){
   const host=$("#els");if(!host||!R)return;
-  host.innerHTML=R.board.elements.filter(e=>e.type!=="connector"&&e.type!=="arrow"&&e.type!=="line")
-    .slice().sort((a,b)=>(a.type==="frame"?0:1)-(b.type==="frame"?0:1)).map(elementHTML).join("");
+  host.innerHTML=R.board.elements.filter(e=>!e.hidden&&e.type!=="connector"&&e.type!=="arrow"&&e.type!=="line")
+    .slice().sort((a,b)=>((a.type==="frame"?0:1)-(b.type==="frame"?0:1))||((a.z||0)-(b.z||0))).map(elementHTML).join("");
   host.querySelectorAll(".el").forEach(node=>{
     node.addEventListener("pointerdown",onElementPointerDown);
     node.querySelectorAll("[data-check]").forEach(cb=>{
@@ -222,6 +227,7 @@ function renderWires(){
   const svg=$("#wires");if(!svg||!R)return;
   let h='<defs><marker id="ah" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L9,3 L0,6 Z" fill="#5b7fd9"/></marker></defs>';
   R.board.elements.forEach(el=>{
+    if(el.hidden)return;
     if(el.type==="connector"){
       const a=elById(el.fromId),b=elById(el.toId);if(!a||!b)return;
       const x1=a.x+(a.w||220)/2,y1=a.y+(a.h||90)/2,x2=b.x+(b.w||220)/2,y2=b.y+(b.h||90)/2;
@@ -344,13 +350,13 @@ function bindBoardPointer(){
   board.addEventListener("pointercancel",finish);
   board.addEventListener("dblclick",e=>{
     if(!R||!R.canEdit)return;const node=e.target.closest(".el");
-    if(node){const el=elById(node.dataset.id);if(el)openEditor(el)}
+    if(node){const el=elById(node.dataset.id);if(el&&!el.locked)openEditor(el)}
   });
 }
 function onElementPointerDown(e){
   if(!R||!R.canEdit)return;
   if(DRAW_TOOLS.includes(R.tool)||R.tool==="laser"||R.place)return; // board handler draws/places
-  const node=e.currentTarget,el=elById(node.dataset.id);if(!el)return;
+  const node=e.currentTarget,el=elById(node.dataset.id);if(!el||el.locked)return;
   e.stopPropagation();
   if(R.selected!==el.id){R.selected=el.id;renderElements()}
   const p=boardPoint(e);
