@@ -24,7 +24,7 @@ async function viewRoom(code){
      tool:"move",place:null,penColor:"#3c3663",penSize:5,elColor:STICKY[0],
      selected:null,drawing:null,dragging:null,editing:false,dirty:false,
      peers:[],cursor:{x:-100,y:-100},timers:[],panel:null,chatAfter:0,chat:[],unread:0,
-     since:{strokes:0,elements:0,docs:0,chat:0,legacy:0},syncTimer:null,syncBusy:false,syncFails:0,
+     since:{strokes:0,elements:0,docs:0,chat:0,legacy:0,state:0,votes:0},roomState:d.state||null,votes:d.votes||[],syncTimer:null,syncBusy:false,syncFails:0,
      presenceDirty:true,lastPresenceAt:0,pending:{},laser:null,codeDirty:false,
      codeDocId:null,voice:{on:false,muted:false,stream:null,pcs:{},audios:{},after:0,speaking:false,level:0,status:{},seenAt:{}},
      scale:0.5,teams:[]};
@@ -53,8 +53,9 @@ function renderRoomShell(){
     +'<button class="fab" id="fab-chat" title="Chat">💬</button>'
     +'<button class="fab" id="fab-voice" title="Voice">🎙️</button>'
     +(can?'<button class="fab" id="fab-code" title="Code canvas">&lt;/&gt;</button>':"")
-    +'<button class="fab" id="fab-save" title="Save &amp; export">💾</button></div>'
-    +'<div id="panelhost"></div><div id="selhost"></div><div id="editorhost"></div>'
+    +'<button class="fab" id="fab-save" title="Save &amp; export">💾</button>'
+    +'<button class="fab" id="fab-share" title="Share link &amp; QR">🔗</button></div>'
+    +'<div id="featurehost"></div><div id="panelhost"></div><div id="selhost"></div><div id="editorhost"></div>'
     +"</div></div>";
   $("#copycode").onclick=()=>copyText(R.code,"Room code");
   $("#fsbtn").onclick=toggleFullscreen;
@@ -64,7 +65,9 @@ function renderRoomShell(){
   $("#fab-voice").onclick=()=>openPanel(R.panel==="voice"?null:"voice");
   const fc=$("#fab-code");if(fc)fc.onclick=()=>openPanel(R.panel==="code"?null:"code");
   $("#fab-save").onclick=()=>openPanel(R.panel==="save"?null:"save");
+  $("#fab-share").onclick=()=>openPanel(R.panel==="share"?null:"share");
   bindBoardPointer();renderPresence();
+  setTimeout(()=>{if(R)loadFeatures().catch(()=>{})},700);
 }
 /* Main tools always at front; secondary tools hidden inside + button */
 const MAIN_TOOLS=[
@@ -188,12 +191,21 @@ function elementHTML(el){
   else if(el.type==="codeblock"){
     inner='<span class="clang">'+esc(el.lang||"code")+"</span>"+esc(el.text||"");
   }
+  else if(el.type==="frame")inner='<span class="frame-label">▦ '+esc(el.text||"Frame")+"</span>";
+  else if(el.type==="file")inner='<div class="filecard"><span class="file-ic">📄</span><b>'+esc(el.fileName||"PDF file")+'</b>'
+    +(el.src?'<a class="btn small primary" href="'+el.src+'" download="'+esc(el.fileName||"file.pdf")+'">Download PDF</a>':"")
+    +'<span class="muted small">Draw over the page images to annotate</span></div>';
+  const voteCount=(R.votes&&R.roomState&&R.roomState.voting)
+    ?R.votes.filter(v=>v.sessionId===R.roomState.voting.sessionId)
+      .reduce((a,v)=>a+((v.votes&&v.votes[el.id])||0),0):0;
+  if(voteCount)inner+='<span class="vote-badge">● '+voteCount+"</span>";
   const bg=el.type==="sticky"?"background:"+esc(el.color||STICKY[0])+";":"";
   return "<div "+base+bg+'">'+inner+(R.canEdit?'<span class="resize" data-resize="1">⤡</span>':"")+"</div>";
 }
 function renderElements(){
   const host=$("#els");if(!host||!R)return;
-  host.innerHTML=R.board.elements.filter(e=>e.type!=="connector"&&e.type!=="arrow"&&e.type!=="line").map(elementHTML).join("");
+  host.innerHTML=R.board.elements.filter(e=>e.type!=="connector"&&e.type!=="arrow"&&e.type!=="line")
+    .slice().sort((a,b)=>(a.type==="frame"?0:1)-(b.type==="frame"?0:1)).map(elementHTML).join("");
   host.querySelectorAll(".el").forEach(node=>{
     node.addEventListener("pointerdown",onElementPointerDown);
     node.querySelectorAll("[data-check]").forEach(cb=>{
@@ -363,6 +375,7 @@ function defaultElement(type,p,extra){
     shape:{text:"Shape",w:230,h:160,color:"#c4e6ff",shape:"box"},
     sticker:{text:"⭐",w:110,h:110,color:"transparent"},
     image:{w:420,h:320,color:"#ffffff"},
+    frame:{text:"Frame",w:560,h:380,color:"#7a5fd0"},
     arrow:{x:Math.round(p.x),y:Math.round(p.y),w:240,h:-70,text:"",color:"#5b7fd9"},
     line:{x:Math.round(p.x),y:Math.round(p.y),w:240,h:0,text:"",color:"#5b7fd9"}
   };
@@ -376,7 +389,7 @@ async function placeElement(place,p){
   R.board.elements.push(el);R.selected=el.id;
   if(el.type!=="arrow"&&el.type!=="line"){R.place=null;R.tool="move"}
   renderElements();renderWires();saveElement(el);refreshMainbar();
-  if(["text","sticky","node","codeblock","checklist","table","shape"].includes(el.type))openEditor(el);
+  if(["text","sticky","node","codeblock","checklist","table","shape","frame"].includes(el.type))openEditor(el);
   if(R.panel==="tools")openPanel(null);
 }
 /* editor — always clamped inside the board area */

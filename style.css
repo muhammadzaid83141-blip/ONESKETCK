@@ -246,3 +246,27 @@ select.field{appearance:none}
   .mt small{font-size:9px}
   .side-fabs{top:64px;transform:none}
 }
+
+/* features: frames, files, votes, timer, present, QR */
+.el-frame{background:rgba(230,222,252,.14);border:3px dashed #7a5fd0;border-radius:18px;pointer-events:auto}
+.el-frame .frame-label{position:absolute;top:-4px;left:12px;background:linear-gradient(135deg,var(--blue),var(--lav));
+  border:2px solid #fff;border-radius:999px;padding:3px 14px;font-weight:850;font-size:17px;color:#2e2a4f}
+.el-file{background:rgba(255,255,255,.92);border:1px solid #fff;border-radius:16px;box-shadow:0 8px 22px rgba(91,90,180,.18)}
+.filecard{display:flex;flex-direction:column;gap:7px;align-items:flex-start}
+.file-ic{font-size:34px;line-height:1}
+.vote-badge{position:absolute;top:-14px;right:-10px;background:#e05a8a;color:#fff;font-weight:900;font-size:16px;
+  border:2px solid #fff;border-radius:999px;padding:2px 11px;box-shadow:0 4px 12px rgba(224,90,138,.45);z-index:5}
+.qr-wrap{display:flex;justify-content:center;background:#fff;border-radius:18px;padding:14px;border:1px solid #fff;
+  box-shadow:0 8px 24px rgba(91,90,180,.16)}
+.qr-wrap canvas{width:min(264px,72vw);height:auto;image-rendering:pixelated}
+.timer-big{font-size:52px;font-weight:900;text-align:center;letter-spacing:.04em;color:#2e2a4f;
+  background:linear-gradient(135deg,rgba(191,227,242,.75),rgba(230,222,252,.75));border:1px solid #fff;
+  border-radius:18px;padding:8px;margin-bottom:12px}
+.timer-chip{position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:72;border-radius:999px;
+  padding:9px 20px;font-weight:900;font-size:19px;color:#2e2a4f;cursor:pointer;border:1px solid #fff}
+.timer-chip.ending{background:linear-gradient(135deg,#ffd6e8,#ffe3c2);color:#8a1f3d}
+.present-bar{position:absolute;bottom:calc(92px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);
+  z-index:74;display:flex;gap:8px;align-items:center;border-radius:999px;padding:8px 14px;font-weight:800;
+  max-width:calc(100% - 20px);flex-wrap:wrap;justify-content:center}
+#featurehost{position:absolute;inset:0;pointer-events:none;z-index:72}
+#featurehost>*{pointer-events:auto}

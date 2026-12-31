@@ -17,7 +17,7 @@ const BOARD_W = 1600, BOARD_H = 1000;
 const MAX_STROKES = 4000, MAX_ELEMENTS = 1000, MAX_CODE_DOCS = 50;
 const MAX_POINTS = 5000, MAX_MESSAGES = 300, MAX_SNAPSHOTS = 50;
 const MAX_MSG_TEXT = 2000, MAX_CODE_CONTENT = 200000;
-const ELEMENT_TYPES = ['text', 'sticky', 'checklist', 'table', 'codeblock', 'node', 'shape', 'arrow', 'line', 'sticker', 'connector', 'image'];
+const ELEMENT_TYPES = ['text', 'sticky', 'checklist', 'table', 'codeblock', 'node', 'shape', 'arrow', 'line', 'sticker', 'connector', 'image', 'frame', 'file'];
 const VISIBILITIES = ['open', 'view', 'private'];
 const TEAM_ROLES = ['admin', 'member', 'viewer'];
 
@@ -71,7 +71,13 @@ function sanitizeElement(el) {
     shape: s(el.shape, 32),
     src: el.type === 'image' && typeof el.src === 'string'
       && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(el.src) && el.src.length <= 450000
-      ? el.src : '',
+      ? el.src
+      : el.type === 'file' && typeof el.src === 'string'
+        && /^data:application\/pdf;base64,[A-Za-z0-9+/=]+$/.test(el.src) && el.src.length <= 1200000
+        ? el.src : '',
+    fileName: s(el.fileName, 160),
+    mime: s(el.mime, 80),
+    page: num(el.page, 0, 999, 0),
     fromId: s(el.fromId, 64),
     toId: s(el.toId, 64),
     lang: s(el.lang, 32),
@@ -263,12 +269,18 @@ async function snapshotRoom(room, name, by, boardArg) {
   await saveJson(snapIndexPath(room.code), index);
   return meta;
 }
-const roomPayload = async (room, access) => ({
-  room: roomMeta(room),
-  board: await assembleBoard(room),
-  role: access.role, canEdit: access.canEdit, canView: access.canView, version: room.version,
-  serverNow: now(),
-});
+const roomPayload = async (room, access) => {
+  const [board, stateEnts, voteEnts] = await Promise.all([
+    assembleBoard(room), loadEntities(room.code, 'state'), loadEntities(room.code, 'votes'),
+  ]);
+  return {
+    room: roomMeta(room), board,
+    state: stateEnts.map(stripTs).find((x) => x.id === 'main') || null,
+    votes: voteEnts.map(stripTs),
+    role: access.role, canEdit: access.canEdit, canView: access.canView, version: room.version,
+    serverNow: now(),
+  };
+};
 
 async function loadChat(code) {
   const [legacy, ents] = await Promise.all([
@@ -286,10 +298,44 @@ async function loadPeers(code) {
   return ents.map(stripTs).filter((peer) => peer && t - (Number(peer.at) || 0) < 20000);
 }
 
+// ---- room state (timer / presentation / voting) ----
+const statePath = (code) => entPath(code, 'state', 'main');
+async function loadRoomState(code) {
+  return (await loadJson(statePath(code))) || { id: 'main', timer: null, presentation: null, voting: null };
+}
+function sanitizeRoomState(prev, patch) {
+  const out = { id: 'main', timer: prev.timer || null, presentation: prev.presentation || null, voting: prev.voting || null };
+  if (patch.timer !== undefined) {
+    const t = patch.timer;
+    out.timer = t && typeof t === 'object' ? {
+      durationSec: num(t.durationSec, 5, 7200, 300),
+      endsAt: t.running ? num(t.endsAt, 0, 4102444800000, 0) : null,
+      remainingSec: num(t.remainingSec, 0, 7200, 0),
+      running: !!t.running, updatedAt: now(), by: s(t.by, 60),
+    } : null;
+  }
+  if (patch.presentation !== undefined) {
+    const pr = patch.presentation;
+    out.presentation = pr && typeof pr === 'object' && pr.active ? {
+      active: true, frameId: s(pr.frameId, 64), index: num(pr.index, 0, 999, 0),
+      presenterId: s(pr.presenterId, 64), presenterName: s(pr.presenterName, 60), updatedAt: now(),
+    } : null;
+  }
+  if (patch.voting !== undefined) {
+    const v = patch.voting;
+    out.voting = v && typeof v === 'object' ? {
+      open: !!v.open, limit: num(v.limit, 1, 20, 3),
+      sessionId: s(v.sessionId, 64) || (prev.voting && prev.voting.sessionId) || newId('vote'),
+      updatedAt: now(),
+    } : null;
+  }
+  return out;
+}
+
 // ---- actions ----
 const actions = {
   async health() {
-    return { storage: storageMode(), version: 1, google: hasGoogle() ? 'configured' : 'pending-keys', otp: 'not-used' };
+    return { storage: storageMode(), version: 1, google: hasGoogle() ? 'configured' : 'pending-keys', otp: 'not-used', boardAI: process.env.GEMINI_API_KEY ? 'gemini' : 'smart-layout' };
   },
   async 'auth-config'() {
     return { google: hasGoogle(), password: true, guest: true };
@@ -448,7 +494,7 @@ const actions = {
     if (writes.length) await Promise.all(writes); // presence must land before peers are read
     // ONE index list for every entity in the room (was 7 lists = slow poll)
     const all = await listJson(`e/${room.code}/`);
-    const byKind = { strokes: [], elements: [], docs: [], chat: [], presence: [] };
+    const byKind = { strokes: [], elements: [], docs: [], chat: [], presence: [], state: [], votes: [] };
     const sigList = [];
     const chunkList = [];
     for (const b of all) {
@@ -523,6 +569,7 @@ const actions = {
       manifest,
       strokes: changed.strokes || [], elements: changed.elements || [],
       codeDocs: changed.docs || [], chat: changed.chat || [],
+      state: changed.state || [], votes: changed.votes || [],
       peers: changed.peers || [], signals, vchunks,
     };
   },
@@ -674,7 +721,7 @@ const actions = {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'edit');
     const element = sanitizeElement(ctx.body.element);
     if (!element) fail(400, 'Invalid element');
-    if (element.type === 'image' && !element.src) fail(400, 'Image too large or invalid');
+    if ((element.type === 'image' || element.type === 'file') && !element.src) fail(400, 'File too large or invalid');
     await saveJson(entPath(room.code, 'elements', element.id), element);
     return { version: now(), id: element.id };
   },
@@ -938,6 +985,81 @@ const actions = {
     await deleteJson(invitePath(team.invite));
     for (const email of memberEmails) await forgetTeam(email, team.id);
     return {};
+  },
+
+  // -- room state: timer / presentation / voting --
+  async setRoomState(ctx) {
+    const { room } = await requireAccess(ctx.body.code, ctx.email, 'edit');
+    const prev = await loadRoomState(room.code);
+    const next = sanitizeRoomState(prev, ctx.body.state || {});
+    await saveJson(statePath(room.code), next);
+    return { state: next };
+  },
+  async castVote(ctx) {
+    const { room } = await requireAccess(ctx.body.code, ctx.email, 'view');
+    const clientId = s(ctx.body.clientId, 64);
+    const elementId = s(ctx.body.elementId, 64);
+    const delta = Number(ctx.body.delta) < 0 ? -1 : 1;
+    if (!clientId || !elementId) fail(400, 'clientId and elementId required');
+    const state = await loadRoomState(room.code);
+    if (!state.voting || !state.voting.open) fail(409, 'Voting is not open');
+    const recId = `${safeId(state.voting.sessionId)}-${safeId(clientId)}`;
+    const rec = (await loadJson(entPath(room.code, 'votes', recId)))
+      || { id: recId, sessionId: state.voting.sessionId, clientId, votes: {}, updatedAt: now() };
+    rec.votes = rec.votes && typeof rec.votes === 'object' ? rec.votes : {};
+    const total = Object.values(rec.votes).reduce((a, n) => a + (Number(n) || 0), 0);
+    const cur = Number(rec.votes[elementId]) || 0;
+    if (delta > 0 && total >= state.voting.limit) fail(409, `Vote limit reached (${state.voting.limit})`);
+    if (delta < 0 && cur <= 0) fail(409, 'No vote to remove');
+    rec.votes[elementId] = cur + delta;
+    if (!rec.votes[elementId]) delete rec.votes[elementId];
+    rec.updatedAt = now();
+    await saveJson(entPath(room.code, 'votes', recId), rec);
+    return { vote: rec, limit: state.voting.limit };
+  },
+  // Board generator: real Gemini when GEMINI_API_KEY is set on this
+  // project; otherwise returns mode:'local' and the client builds an
+  // honest "Smart layout" from the prompt (never labelled AI).
+  async boardAI(ctx) {
+    await requireAccess(ctx.body.code, ctx.email, 'edit');
+    const prompt = s(ctx.body.prompt, 500);
+    const kind = ['mindmap', 'flowchart', 'brainstorm'].includes(ctx.body.kind) ? ctx.body.kind : 'mindmap';
+    if (!prompt) fail(400, 'Describe your board first');
+    if (!process.env.GEMINI_API_KEY) return { mode: 'local', kind, prompt };
+    const envModel = String(process.env.GEMINI_MODEL || '').replace(/^models\//, '').trim();
+    const usable = (m) => m && !/^gemini-[12]\./.test(m);
+    const models = [...new Set([envModel, 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3.8-flash'].filter(usable))];
+    const ask = 'Create a ' + kind + ' board plan for: "' + prompt + '". Reply with ONLY JSON, no markdown: '
+      + '{"title":"short title","branches":[{"label":"branch","children":["detail","detail"]}]} '
+      + 'Use 4-6 branches, 2-3 short children each. For flowchart, branches are steps in order and children are sub-steps. Keep every label under 6 words.';
+    let lastErr = null;
+    for (const model of models) {
+      try {
+        const ctl = new AbortController();
+        const killer = setTimeout(() => ctl.abort(), 25000);
+        let r;
+        try {
+          r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+            method: 'POST', signal: ctl.signal,
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+            body: JSON.stringify({ contents: [{ parts: [{ text: ask }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 1200 } }),
+          });
+        } finally { clearTimeout(killer); }
+        if (!r.ok) { lastErr = new Error('AI service ' + r.status); continue; }
+        const data = await r.json();
+        const text = (data.candidates?.[0]?.content?.parts || []).map((x) => x.text || '').join('');
+        const match = text.match(/\{[\s\S]*\}/);
+        if (!match) { lastErr = new Error('AI reply not understood'); continue; }
+        const plan = JSON.parse(match[0]);
+        const branches = (Array.isArray(plan.branches) ? plan.branches : []).slice(0, 6).map((b) => ({
+          label: s(b && b.label, 80),
+          children: (Array.isArray(b && b.children) ? b.children : []).slice(0, 3).map((c) => s(c, 80)).filter(Boolean),
+        })).filter((b) => b.label);
+        if (!branches.length) { lastErr = new Error('AI plan was empty'); continue; }
+        return { mode: 'gemini', kind, plan: { title: s(plan.title, 80) || prompt, branches } };
+      } catch (e) { lastErr = e; }
+    }
+    fail(502, 'AI board failed: ' + (lastErr ? lastErr.message : 'unknown') + '. Try again.');
   },
 
   // -- voice signalling (WebRTC offer/answer/ICE relay via blob) --

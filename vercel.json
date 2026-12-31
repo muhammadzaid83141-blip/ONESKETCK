@@ -24,7 +24,7 @@
           "value": "public, max-age=0, must-revalidate"
         }
       ],
-      "source": "/(app1|app2|app3|app4).js"
+      "source": "/(app1|app2|app3|app4|app5).js"
     },
     {
       "headers": [
@@ -52,9 +52,20 @@
           "value": "public, max-age=3600, stale-while-revalidate=86400"
         }
       ]
+    },
+    {
+      "source": "/(vendor-qrcode.mjs|vendor-pdf.mjs|vendor-pdf.worker.mjs)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=86400, stale-while-revalidate=604800"
+        }
+      ]
     }
   ],
   "regions": [
     "bom1"
-  ]
+  ],
+  "buildCommand": "cat vendor-pdf.b64.* | base64 -d | gunzip > vendor-pdf.mjs && cat vendor-pdf-worker.b64.* | base64 -d | gunzip > vendor-pdf.worker.mjs",
+  "outputDirectory": "."
 }

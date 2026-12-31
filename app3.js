@@ -38,6 +38,22 @@ function templateElements(name){
   return els;
 }
 
+/* lazy feature module (app5.js): Board AI, present, annotate, timer/voting, QR share, video export */
+let featuresPromise=null;
+function loadFeatures(){
+  if(window.OSFeatures)return Promise.resolve(window.OSFeatures);
+  if(!featuresPromise)featuresPromise=new Promise((resolve,reject)=>{
+    const sc=document.createElement("script");sc.src="/app5.js";sc.defer=true;
+    sc.onload=()=>resolve(window.OSFeatures);sc.onerror=()=>{featuresPromise=null;reject(new Error("Features could not load"))};
+    document.head.appendChild(sc);
+  });
+  return featuresPromise;
+}
+function openFeaturePanel(name,host){
+  host.innerHTML='<section class="panel glass side-panel"><div class="spinner" style="margin:24px auto"></div></section>';
+  loadFeatures().then(f=>{if(R&&R.panel===name)f.renderPanel(name,host)})
+    .catch(e=>toast(e.message,"err"));
+}
 /* panels */
 function openPanel(name){
   if(!R)return;R.panel=name;
@@ -49,6 +65,7 @@ function openPanel(name){
   else if(name==="voice")renderVoicePanel(host);
   else if(name==="code")renderCodePanel(host);
   else if(name==="save")renderSavePanel(host);
+  else if(["share","boardai","present","session"].includes(name))openFeaturePanel(name,host);
 }
 function panelShell(host,cls,title,body){
   host.innerHTML='<section class="panel glass '+cls+'"><button class="close-x" id="panel-close" aria-label="Close">✕</button><h3>'+title+"</h3>"+body+"</section>";
@@ -71,13 +88,20 @@ function renderToolsPanel(host){
     +toolBtn("shape:diamond","◆","Diamond")+toolBtn("shape:triangle","▲","Triangle")
     +toolBtn("line","—","Line")+"</div>"
     +'<div class="toolgroup">Image</div><div class="toolgrid">'
-    +'<button class="tool" id="t-image">🖼️ Upload image</button>'
-    +'<input type="file" id="t-imagefile" accept="image/png,image/jpeg,image/webp" hidden></div>'
+    +'<button class="tool" id="t-image">🖼️ Image / PDF annotate</button>'
+    +'<input type="file" id="t-imagefile" accept="image/png,image/jpeg,image/webp,application/pdf" hidden></div>'
     +'<div class="toolgroup">Stickers</div><div class="toolgrid sticker-row">'
     +["⭐","❤️","🔥","💡","🎉","👍","🚀","😀","📌","✅"].map(s=>'<button data-tool="sticker:'+s+'">'+s+"</button>").join("")+"</div>"
     +'<div class="toolgroup">Templates</div><div class="toolgrid">'
     +[["mindmap","Mind map"],["kanban","Kanban"],["flowchart","Flowchart"],["swot","SWOT"],["planner","Weekly planner"],["brainstorm","Brainstorm"]]
       .map(x=>'<button class="tool" data-template="'+x[0]+'">'+x[1]+"</button>").join("")+"</div>"
+    +'<div class="toolgroup">Create &amp; present</div><div class="toolgrid">'
+    +'<button class="tool" id="t-boardai">✨ Board AI / Smart layout</button>'
+    +toolBtn("frame","▦","Add frame")
+    +'<button class="tool" id="t-present">▶ Present frames</button>'
+    +'<button class="tool" id="t-session">⏱ Timer &amp; voting</button>'
+    +'<button class="tool" id="t-share">🔗 Share link &amp; QR</button>'
+    +'<button class="tool" id="t-video">🎬 Export video</button></div>'
     +'<div class="toolgroup">Board</div><div class="toolgrid">'
     +'<button class="tool" id="t-clear">🧹 Clear board</button>'
     +'<button class="tool" id="t-png">⬇ Download PNG</button></div>'
@@ -94,9 +118,18 @@ function renderToolsPanel(host){
     try{await api("bulkElements",{code:R.code,elements:els});toast("Template added.","ok")}
     catch(e){toast(e.message,"err")}finally{els.forEach(el=>delete R.pending[el.id])}
   });
+  $("#t-boardai").onclick=()=>openPanel("boardai");
+  $("#t-present").onclick=()=>openPanel("present");
+  $("#t-session").onclick=()=>openPanel("session");
+  $("#t-share").onclick=()=>openPanel("share");
+  $("#t-video").onclick=()=>loadFeatures().then(f=>f.exportVideo()).catch(e=>toast(e.message,"err"));
   $("#t-image").onclick=()=>$("#t-imagefile").click();
   $("#t-imagefile").onchange=async e=>{
     const f=e.target.files[0];if(!f)return;
+    if(f.type==="application/pdf"||/\.pdf$/i.test(f.name)){
+      try{const feat=await loadFeatures();await feat.annotatePDF(f);openPanel(null)}
+      catch(err){toast("PDF failed: "+err.message,"err")}return;
+    }
     try{
       const src=await compressImage(f);
       const el=defaultElement("image",{x:BW/2,y:BH/2},{src});
@@ -191,7 +224,8 @@ function renderSavePanel(host){
     +'<h4 style="margin:18px 0 4px">Version history</h4><div id="sv-list"><div class="spinner" style="margin:18px auto"></div></div>'
     +'<h4 style="margin:18px 0 8px">Export</h4><div class="toolgrid">'
     +'<button class="tool" id="ex-png">🖼 PNG image</button><button class="tool" id="ex-pdf">📄 PDF</button>'
-    +'<button class="tool" id="ex-json">⬇ JSON backup</button><button class="tool" id="ex-dup">⧉ Duplicate room</button></div>'
+    +'<button class="tool" id="ex-json">⬇ JSON backup</button><button class="tool" id="ex-dup">⧉ Duplicate room</button>'
+    +'<button class="tool" id="ex-video">🎬 Export video (timelapse)</button></div>'
     +(R.canEdit?'<label class="lbl">Import backup into a new room</label><input type="file" id="ex-imp" accept=".json,application/json" class="field">':""));
   const loadSnaps=async()=>{
     const list=$("#sv-list");if(!list)return;
@@ -215,6 +249,7 @@ function renderSavePanel(host){
     try{await api("saveSnapshot",{code:R.code,name:$("#sv-name").value.trim()||"Version "+new Date().toLocaleString(),by:myName});
       $("#sv-name").value="";toast("Version saved.","ok");loadSnaps()}catch(e){toast(e.message,"err")}};
   $("#ex-png").onclick=()=>exportPNG();
+  $("#ex-video").onclick=()=>loadFeatures().then(f=>f.exportVideo()).catch(e=>toast(e.message,"err"));
   $("#ex-pdf").onclick=()=>exportPDF();
   $("#ex-json").onclick=async()=>{try{const d=await api("exportRoom",{code:R.code});
     downloadBlob(new Blob([JSON.stringify(d.backup,null,2)],{type:"application/json"}),"onesketch-"+R.code+".json")}
@@ -286,6 +321,12 @@ function renderBoardCanvas(){
       wrapText(ctx,el.text,el.x+w/2,el.y+h/2-13,w-50,26,3);ctx.textAlign="left"}
     else if(el.type==="image"){const im=exportImages[el.id];if(im&&im.complete)ctx.drawImage(im,el.x,el.y,w,h);
       else{ctx.fillStyle="#e6defc";rr(el.x,el.y,w,h,12);ctx.fill();ctx.fillStyle="#4c4775";ctx.fillText("🖼️ Image",el.x+16,el.y+16)}}
+    else if(el.type==="frame"){ctx.strokeStyle=el.color||"#7a5fd0";ctx.lineWidth=4;ctx.setLineDash([16,10]);
+      rr(el.x,el.y,w,h,18);ctx.stroke();ctx.setLineDash([]);
+      ctx.fillStyle=el.color||"#7a5fd0";ctx.font="700 22px system-ui,sans-serif";ctx.fillText("▦ "+(el.text||"Frame"),el.x+16,el.y+12)}
+    else if(el.type==="file"){ctx.fillStyle="rgba(255,255,255,.94)";rr(el.x,el.y,w,h,14);ctx.fill();
+      ctx.fillStyle="#2e2a4f";ctx.font="700 20px system-ui,sans-serif";
+      wrapText(ctx,"📄 "+(el.fileName||"PDF file"),el.x+16,el.y+16,w-32,26,3)}
     else if(el.type==="sticker"){ctx.font=Math.min(w,h)*.8+"px system-ui";ctx.textAlign="center";
       ctx.fillText(el.text||"⭐",el.x+w/2,el.y+8);ctx.textAlign="left"}
     else if(el.type==="checklist"){ctx.fillStyle="rgba(255,255,255,.92)";rr(el.x,el.y,w,h,14);ctx.fill();

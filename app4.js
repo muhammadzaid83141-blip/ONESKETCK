@@ -82,6 +82,16 @@ function applySync(d,force){
   }
   const bump=(kind,items)=>{for(const it of items||[])if(it._ts>room.since[kind])room.since[kind]=it._ts};
   bump("strokes",d.strokes);bump("elements",d.elements);bump("docs",d.codeDocs);bump("chat",d.chat);
+  bump("state",d.state);bump("votes",d.votes);
+  if(d.state&&d.state.length){const st=d.state.map(({_ts,...x})=>x).find(x=>x.id==="main");
+    if(st)room.roomState=st}
+  if(d.votes&&d.votes.length){
+    const vm=new Map((room.votes||[]).map(v=>[v.id,v]));
+    d.votes.forEach(v=>{const{_ts,...clean}=v;vm.set(clean.id,clean)});
+    if(d.manifest&&d.manifest.votes){const keep=new Set(d.manifest.votes);
+      [...vm.keys()].forEach(id=>{if(!keep.has(id))vm.delete(id)})}
+    room.votes=[...vm.values()];
+  }
   // strokes: draw only genuinely new ones; full redraw only on deletions
   const prevStrokeIds=new Set(room.board.strokes.map(s=>s.id));
   const sm=mergeById(room.board.strokes,[...legacyStrokes,...(d.strokes||[])],
