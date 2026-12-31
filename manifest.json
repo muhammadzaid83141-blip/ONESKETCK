@@ -1,1 +1,29 @@
-{"background_color":"#f4f1ff","description":"Real-time collaborative whiteboard and code canvas for everyone.","display":"standalone","icons":[{"purpose":"any","sizes":"any","src":"/icon.svg","type":"image/svg+xml"}],"name":"ONESKETCH","short_name":"ONESKETCH","start_url":"/","theme_color":"#bfe3f2"}
+{
+  "background_color": "#f4f1ff",
+  "description": "Free online whiteboard: draw, write, map, chat, talk and code together live.",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "any",
+      "src": "/icon.svg",
+      "type": "image/svg+xml"
+    },
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "/icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any maskable",
+      "sizes": "512x512",
+      "src": "/icon-512.png",
+      "type": "image/png"
+    }
+  ],
+  "name": "ONESKETCH",
+  "short_name": "ONESKETCH",
+  "start_url": "/",
+  "theme_color": "#bfe3f2"
+}
