@@ -1,13 +1,19 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://onesketch-app.vercel.app/</loc><lastmod>2026-12-31</lastmod><changefreq>weekly</changefreq><priority>1.0</priority></url>
-  <url><loc>https://onesketch-app.vercel.app/templates.html</loc><lastmod>2026-12-31</lastmod><changefreq>weekly</changefreq><priority>0.9</priority></url>
-  <url><loc>https://onesketch-app.vercel.app/templates/mind-map.html</loc><lastmod>2026-12-31</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>
-  <url><loc>https://onesketch-app.vercel.app/templates/flowchart.html</loc><lastmod>2026-12-31</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>
-  <url><loc>https://onesketch-app.vercel.app/templates/kanban.html</loc><lastmod>2026-12-31</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>
-  <url><loc>https://onesketch-app.vercel.app/templates/swot.html</loc><lastmod>2026-12-31</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>
-  <url><loc>https://onesketch-app.vercel.app/templates/classroom.html</loc><lastmod>2026-12-31</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>
-  <url><loc>https://onesketch-app.vercel.app/templates/brainstorm.html</loc><lastmod>2026-12-31</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>
-  <url><loc>https://onesketch-app.vercel.app/launch.html</loc><lastmod>2026-12-31</lastmod><changefreq>monthly</changefreq><priority>0.6</priority></url>
-  <url><loc>https://onesketch-app.vercel.app/pricing.html</loc><lastmod>2026-12-31</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://onesketch-app.vercel.app/</loc><lastmod>2027-01-02</lastmod><changefreq>weekly</changefreq><priority>1.0</priority></url>
+  <url><loc>https://onesketch-app.vercel.app/templates.html</loc><lastmod>2027-01-02</lastmod><changefreq>weekly</changefreq><priority>0.9</priority></url>
+  <url><loc>https://onesketch-app.vercel.app/free-online-whiteboard.html</loc><lastmod>2027-01-02</lastmod><changefreq>monthly</changefreq><priority>0.9</priority></url>
+  <url><loc>https://onesketch-app.vercel.app/collaborative-whiteboard.html</loc><lastmod>2027-01-02</lastmod><changefreq>monthly</changefreq><priority>0.9</priority></url>
+  <url><loc>https://onesketch-app.vercel.app/mind-map-maker.html</loc><lastmod>2027-01-02</lastmod><changefreq>monthly</changefreq><priority>0.9</priority></url>
+  <url><loc>https://onesketch-app.vercel.app/group-project-board.html</loc><lastmod>2027-01-02</lastmod><changefreq>monthly</changefreq><priority>0.9</priority></url>
+  <url><loc>https://onesketch-app.vercel.app/classroom-whiteboard.html</loc><lastmod>2027-01-02</lastmod><changefreq>monthly</changefreq><priority>0.9</priority></url>
+  <url><loc>https://onesketch-app.vercel.app/code-collaboration.html</loc><lastmod>2027-01-02</lastmod><changefreq>monthly</changefreq><priority>0.9</priority></url>
+  <url><loc>https://onesketch-app.vercel.app/templates/mind-map.html</loc><lastmod>2027-01-02</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://onesketch-app.vercel.app/templates/flowchart.html</loc><lastmod>2027-01-02</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://onesketch-app.vercel.app/templates/kanban.html</loc><lastmod>2027-01-02</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://onesketch-app.vercel.app/templates/swot.html</loc><lastmod>2027-01-02</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://onesketch-app.vercel.app/templates/classroom.html</loc><lastmod>2027-01-02</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://onesketch-app.vercel.app/templates/brainstorm.html</loc><lastmod>2027-01-02</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://onesketch-app.vercel.app/pricing.html</loc><lastmod>2027-01-02</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://onesketch-app.vercel.app/launch.html</loc><lastmod>2027-01-02</lastmod><changefreq>monthly</changefreq><priority>0.6</priority></url>
 </urlset>

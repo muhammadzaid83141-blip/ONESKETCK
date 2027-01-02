@@ -52,8 +52,9 @@ function topbar(){
   return '<header class="topbar glass"><a class="logo" href="#/"><img src="/icon.svg" alt="">ONESKETCH</a><span class="spacer"></span>'
     +'<a class="btn small" href="/templates.html">Templates</a><a class="btn small" href="/pricing.html">Pricing</a>'
     +'<a class="btn small" href="#/dashboard">Dashboard</a><a class="btn small" href="#/teams">Teams</a>'
+    +'<a class="btn small primary" href="#/create">+ Free board</a>'
     +(user?'<a class="btn small" href="#/account">'+initial(user.name)+" "+esc(user.name)+"</a>"
-          :'<a class="btn small primary" href="#/login">Log in</a>')+"</header>";
+          :'<a class="btn small" href="#/login">Log in</a>')+"</header>";
 }
 function askGuestName(){
   if(myName) return Promise.resolve(myName);
@@ -74,6 +75,74 @@ function askGuestName(){
   });
 }
 
+
+/* ---------------- Growth: invite / share loop ---------------- */
+function roomUrl(code){return location.origin+location.pathname+"#/join/"+encodeURIComponent(code)}
+function siteUrl(){return location.origin+"/"}
+function inviteStripHTML(url,text){
+  const u=encodeURIComponent(url), t=encodeURIComponent(text), tu=encodeURIComponent(text+" "+url);
+  const btn=(href,label)=>'<a class="btn small invite-btn" target="_blank" rel="noopener noreferrer" href="'+href+'">'+label+"</a>";
+  return '<div class="invite-strip">'
+    +btn("https://wa.me/?text="+tu,"💬 WhatsApp")
+    +btn("https://t.me/share/url?url="+u+"&text="+t,"✈️ Telegram")
+    +btn("https://twitter.com/intent/tweet?text="+t+"&url="+u,"𝕏 Post")
+    +btn("https://www.linkedin.com/sharing/share-offsite/?url="+u,"in LinkedIn")
+    +'<button type="button" class="btn small invite-btn" data-invite-copy="'+esc(url)+'">🔗 Copy link</button></div>';
+}
+function bindInviteStrip(root){
+  (root||document).querySelectorAll("[data-invite-copy]").forEach(b=>b.onclick=()=>copyText(b.dataset.inviteCopy,"Link"));
+}
+function markFreshRoom(code){store.set("os_fresh_room",code)}
+function maybeSharePrompt(code){
+  if(store.get("os_fresh_room","")!==code) return;
+  store.set("os_fresh_room","");
+  const host=$("#roomroot")||document.body; if(!host) return;
+  const d=document.createElement("div"); d.className="share-prompt glass"; d.setAttribute("role","dialog");
+  d.setAttribute("aria-label","Invite people to this board");
+  d.innerHTML='<button type="button" class="share-prompt-x" aria-label="Dismiss">✕</button>'
+    +"<h3>🎉 Your board is ready — bring your team/class</h3>"
+    +'<p class="muted small">Anyone with the link joins as a guest in seconds — no sign-up. Room code <b>'+esc(code)+"</b></p>"
+    +inviteStripHTML(roomUrl(code),"Join my ONESKETCH board (code "+code+") — draw, write, map, chat and code together live, no sign-up:");
+  host.appendChild(d); bindInviteStrip(d);
+  d.querySelector(".share-prompt-x").onclick=()=>d.remove();
+}
+async function createBoardFlow(name,visibility){
+  await askGuestName();
+  const d=await api("createRoom",{name:name||"Untitled board",visibility:visibility||"open"});
+  rememberRoom(d.room.code); markFreshRoom(d.room.code);
+  location.hash="#/room/"+d.room.code;
+  return d.room.code;
+}
+function isInviteArrival(code){
+  code=String(code||"").toUpperCase();
+  if(store.get("os_join_ok","")===code){store.set("os_join_ok","");return false}
+  if(user) return false;
+  return !store.get("os_rooms",[]).includes(code);
+}
+async function viewJoinWelcome(code){
+  code=String(code||"").toUpperCase();
+  await ensureUser();
+  $("#app").innerHTML=topbar()+'<main class="wrap"><div class="card glass center-box" style="text-align:center">'
+    +'<div style="font-size:44px;line-height:1">🎉</div><h2>You\'re invited to a board!</h2>'
+    +'<p class="muted">Join room <span class="codechip">'+esc(code)+'</span> and draw, write, map, chat, talk and code together live.</p>'
+    +'<p class="muted small">✏️ Draw &nbsp;·&nbsp; 📝 Sticky notes &nbsp;·&nbsp; 🗺️ Mind maps &nbsp;·&nbsp; 💬 Chat &nbsp;·&nbsp; 🎙️ Voice &nbsp;·&nbsp; 💻 Code canvas</p>'
+    +(user?"":'<label class="lbl" style="text-align:left">Your name (shows on your cursor)</label>'
+      +'<input class="field" id="jw-name" maxlength="30" placeholder="e.g. Alex" autocomplete="name" value="'+esc(myName)+'">')
+    +'<button class="btn primary" id="jw-join" style="width:100%;margin-top:18px;padding:15px;font-size:17px">Join board — free, no sign-up</button>'
+    +'<div class="or-divider"><span>or</span></div>'
+    +'<button class="btn" id="jw-create" style="width:100%;padding:13px">+ Create your own free board</button>'
+    +'<p class="muted small">Guests sketch right away. <a href="#/login">Log in</a> only if you want boards &amp; teams saved to an account.</p>'
+    +"</div></main>";
+  const join=()=>{
+    if(!user){const v=$("#jw-name").value.trim();if(!v){toast("Please enter your name.","err");$("#jw-name").focus();return}
+      myName=v;store.set("os_name",v)}
+    store.set("os_join_ok",code);location.hash="#/room/"+encodeURIComponent(code)};
+  $("#jw-join").onclick=join;
+  const inp=$("#jw-name"); if(inp){inp.onkeydown=e=>{if(e.key==="Enter")join()}; if(!myName)inp.focus()}
+  $("#jw-create").onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.textContent="Creating…";
+    try{await createBoardFlow()}catch(err){toast(err.message,"err");b.disabled=false;b.textContent="+ Create your own free board"}};
+}
+
 /* ---------------- Front page ---------------- */
 async function viewHome(){
   await ensureUser();
@@ -86,24 +155,30 @@ async function viewHome(){
   $("#app").innerHTML=topbar()+'<main class="wrap">'
     +'<section class="hero glass"><h1>ONESKETCH</h1>'
     +'<p class="tagline">Draw, write, map, chat, talk and code — together, live, on one simple board for everyone.</p>'
-    +'<div class="hero-actions"><button class="btn primary" id="create" style="font-size:17px;padding:14px 30px">+ Create room</button>'
-    +(user?'<a class="btn" href="#/dashboard" style="font-size:17px;padding:14px 30px">My dashboard</a>'
-          :googleBtnHTML("font-size:17px;padding:14px 30px")+'<a class="btn" href="#/login" style="font-size:17px;padding:14px 30px">Log in</a>')+"</div>"
+    +'<div class="hero-actions"><button class="btn primary hero-create" id="create">✏️ Create free board — no sign-up</button></div>'
     +'<form class="joinbox" id="joinf"><input class="field" id="joincode" maxlength="12" placeholder="ROOM CODE" aria-label="Room code">'
-    +'<button class="btn primary" type="submit">Join</button></form>'
-    +'<p class="muted small">No sign-up needed to sketch. Share the room code and friends join in seconds.</p></section>'
+    +'<button class="btn primary" type="submit">Join board</button></form>'
+    +'<p class="muted small">Guest-first: create or join in seconds, invite with a link or code. '
+    +(user?'<a href="#/dashboard">Open my dashboard</a>'
+          :'Want boards saved? <a href="#/login">Log in / sign up</a>')+"</p></section>"
     +'<section class="tiles">'+tiles.map(t=>'<div class="tile glass-soft"><span class="ic">'+t[0]+"</span><b>"+t[1]+"</b><span>"+t[2]+"</span></div>").join("")+"</section>"
-    +"<footer>ONESKETCH — one board, everyone together. Made for ideas, classes, teams and friends.<br><a href=\"/templates.html\">Template gallery</a> · <a href=\"/pricing.html\">Pricing</a> · <a href=\"/launch.html\">Launch kit</a></footer></main>";
+    +'<section class="card glass" style="text-align:center"><h3 style="margin-top:0">👥 Bring your team/class</h3>'
+    +'<p class="muted small">ONESKETCH is better together — share it with your class, team or friends. They can start as guests, no sign-up.</p>'
+    +inviteStripHTML(siteUrl(),"Try ONESKETCH — a free online whiteboard to draw, write, map, chat, talk and code together live, no sign-up:")
+    +"</section>"
+    +"<footer>ONESKETCH — one board, everyone together. Made for ideas, classes, teams and friends.<br>"
+    +'<a href="/free-online-whiteboard.html">Free online whiteboard</a> · <a href="/collaborative-whiteboard.html">Collaborative whiteboard</a> · <a href="/mind-map-maker.html">Mind map maker</a> · <a href="/group-project-board.html">Group project board</a> · <a href="/classroom-whiteboard.html">Classroom whiteboard</a> · <a href="/code-collaboration.html">Code collaboration</a><br>'
+    +'<a href="/templates.html">Template gallery</a> · <a href="/pricing.html">Pricing</a> · <a href="/launch.html">Launch kit</a></footer></main>';
+  bindInviteStrip($("#app"));
   $("#create").onclick=async e=>{
     const b=e.currentTarget;b.disabled=true;b.textContent="Creating…";
-    try{await askGuestName();const d=await api("createRoom",{name:"Untitled board",visibility:"open"});
-      rememberRoom(d.room.code);location.hash="#/room/"+d.room.code}
-    catch(err){toast(err.message,"err");b.disabled=false;b.textContent="+ Create room"}
+    try{await createBoardFlow()}
+    catch(err){toast(err.message,"err");b.disabled=false;b.textContent="✏️ Create free board — no sign-up"}
   };
   $("#joinf").onsubmit=async e=>{e.preventDefault();
     const code=$("#joincode").value.trim().toUpperCase();
     if(!code){toast("Enter a room code.","err");return}
-    await askGuestName();location.hash="#/room/"+encodeURIComponent(code)};
+    location.hash="#/join/"+encodeURIComponent(code)};
 }
 
 /* ---------------- Login ---------------- */
@@ -114,6 +189,9 @@ async function viewLogin(){
   const render=()=>{
     $("#app").innerHTML=topbar()+'<main class="wrap"><div class="card glass center-box">'
       +'<h2 style="text-align:center">Welcome to ONESKETCH</h2>'
+      +'<button class="btn primary" id="f-guest" style="width:100%;padding:15px;font-size:16px">✏️ Sketch as guest — no sign-up</button>'
+      +'<p class="muted small" style="text-align:center">Guests create &amp; join boards right away. An account only keeps your boards and teams.</p>'
+      +'<div class="or-divider"><span>save my boards</span></div>'
       +googleBtnHTML("width:100%;padding:13px;box-sizing:border-box")
       +'<div class="or-divider"><span>or</span></div>'
       +'<div class="tabs"><button class="btn'+(tab==="login"?" primary":"")+'" id="t-login">Log in</button>'
@@ -122,8 +200,6 @@ async function viewLogin(){
       +'<label class="lbl">Email</label><input class="field" id="f-email" type="email" autocomplete="email" placeholder="you@example.com">'
       +'<label class="lbl">Password</label><input class="field" id="f-pass" type="password" autocomplete="'+(tab==="signup"?"new-password":"current-password")+'" placeholder="••••••••">'
       +'<button class="btn primary" id="f-go" style="width:100%;margin-top:20px;padding:13px">'+(tab==="signup"?"Create account":"Log in")+"</button>"
-      +'<button class="btn" id="f-guest" style="width:100%;margin-top:10px">Continue as guest</button>'
-      +'<p class="muted small" style="text-align:center">Guests can sketch right away. An account keeps your boards and teams.</p>'
       +"</div></main>";
     $("#t-login").onclick=()=>{tab="login";render()};
     $("#t-signup").onclick=()=>{tab="signup";render()};
@@ -160,15 +236,19 @@ async function viewDashboard(){
     +'<button class="btn primary" type="submit">Join room</button></form>'
     +'<h3 style="margin-top:22px">Import backup</h3><p class="muted small">Restore a board from an ONESKETCH backup (.json) file.</p>'
     +'<input type="file" id="imp" accept=".json,application/json" class="field"></div>'
+    +'<div class="card glass"><h3 style="margin-top:0">👥 Bring your team/class</h3>'
+    +'<p class="muted small">Share ONESKETCH with your class, team or friends — they join your board as guests in seconds, no sign-up. Or open a room below and tap <b>Invite</b>.</p>'
+    +inviteStripHTML(siteUrl(),"Try ONESKETCH — a free online whiteboard to draw, write, map, chat, talk and code together live, no sign-up:")
+    +"</div>"
     +'<h2 style="margin-top:28px">My &amp; recent rooms</h2><div id="rooms"><div class="spinner"></div></div></main>';
+  bindInviteStrip($("#app"));
   $("#nb-go").onclick=async e=>{
     const b=e.currentTarget;b.disabled=true;
-    try{await askGuestName();const d=await api("createRoom",{name:$("#nb-name").value.trim()||"Untitled board",visibility:$("#nb-vis").value});
-      rememberRoom(d.room.code);location.hash="#/room/"+d.room.code}
+    try{await createBoardFlow($("#nb-name").value.trim()||"Untitled board",$("#nb-vis").value)}
     catch(err){toast(err.message,"err");b.disabled=false}
   };
   $("#joinf").onsubmit=async e=>{e.preventDefault();const code=$("#joincode").value.trim().toUpperCase();
-    if(!code){toast("Enter a room code.","err");return}await askGuestName();location.hash="#/room/"+encodeURIComponent(code)};
+    if(!code){toast("Enter a room code.","err");return}location.hash="#/join/"+encodeURIComponent(code)};
   $("#imp").onchange=async e=>{
     const f=e.target.files[0];if(!f)return;
     try{const backup=JSON.parse(await f.text());
@@ -184,9 +264,11 @@ async function viewDashboard(){
       +'<div class="row"><span class="codechip">'+esc(r.code)+'</span><span class="badge">'+esc(r.visibility||"open")+"</span></div>"
       +'<span class="muted small">'+(r.updatedAt?"Updated "+new Date(r.updatedAt).toLocaleString():"")+"</span>"
       +'<div class="row" style="margin-top:auto"><a class="btn primary small" href="#/room/'+esc(r.code)+'">Open</a>'
-      +'<button class="btn small" data-copy="'+esc(r.code)+'">Copy code</button></div></div>').join("")+"</div>"
+      +'<button class="btn small" data-copy="'+esc(r.code)+'">Copy code</button>'
+      +'<button class="btn small" data-invite-room="'+esc(r.code)+'">👥 Invite</button></div></div>').join("")+"</div>"
       :'<div class="empty glass-soft">No rooms yet — create your first board above.</div>';
     $$("#rooms [data-copy]").forEach(b=>b.onclick=()=>copyText(b.dataset.copy,"Room code"));
+    $$("#rooms [data-invite-room]").forEach(b=>b.onclick=()=>copyText(roomUrl(b.dataset.inviteRoom),"Invite link"));
   }catch(err){$("#rooms").innerHTML='<div class="empty glass-soft">Could not load rooms: '+esc(err.message)+"</div>"}
 }
 

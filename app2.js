@@ -33,6 +33,7 @@ async function viewRoom(code){
   if(window.OSPro)OSPro.onRoomOpen();
   window.addEventListener("resize",fitBoard);
   startSync();
+  if(typeof maybeSharePrompt==="function")maybeSharePrompt(code);
   if(user)api("listTeams",{}).then(t=>{if(R)R.teams=t.teams||[]}).catch(()=>{});
 }
 function renderRoomShell(){

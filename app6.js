@@ -1262,6 +1262,7 @@
       const code = d && d.room && d.room.code;
       if (!code) throw new Error("Template room could not be created.");
       if (typeof rememberRoom !== "undefined") rememberRoom(code);
+      if (typeof markFreshRoom !== "undefined") markFreshRoom(code);
       location.hash = "#/room/" + code;
       return code;
     } catch (err) {

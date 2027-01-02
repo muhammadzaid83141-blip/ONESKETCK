@@ -53,3 +53,7 @@ footer.site a{color:var(--muted)}
 .links{display:flex;flex-wrap:wrap;gap:10px}
 .links a{background:rgba(255,255,255,.7);border:1px solid var(--border);padding:8px 15px;border-radius:999px;text-decoration:none;font-weight:600;color:var(--ink)}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+
+.share-row{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin:14px 0 4px}
+.share-row a,.share-row button{display:inline-block;text-decoration:none;font-weight:800;padding:11px 20px;border-radius:999px;background:var(--card);color:var(--ink);border:1px solid var(--border);cursor:pointer;font-size:.98rem;font-family:inherit}
+.share-row a:hover,.share-row button:hover{background:var(--card2)}

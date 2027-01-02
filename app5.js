@@ -27,11 +27,11 @@
   }
 
   /* ---------------- Share link + QR ---------------- */
-  function roomLink() { return location.origin + location.pathname + "#/room/" + R.code; }
+  function roomLink() { return (typeof roomUrl === "function") ? roomUrl(R.code) : location.origin + location.pathname + "#/join/" + R.code; }
   async function renderShare(host) {
     const link = roomLink();
-    panelShell(host, "side-panel", "Share room 🔗",
-      '<p class="muted small">Anyone with this link or code joins this board'
+    panelShell(host, "side-panel", "Bring your team/class 👥",
+      '<p class="muted small">Anyone with this link or code joins this board as a guest — no sign-up'
       + (R.room.visibility === "private" ? " (private room: only you / your team can open it)" : "") + ".</p>"
       + '<div class="qr-wrap"><canvas id="qr-canvas" width="264" height="264" aria-label="Room QR code"></canvas></div>'
       + '<p style="text-align:center;margin:6px 0"><span class="codechip" style="font-size:20px">' + esc(R.code) + "</span></p>"
@@ -39,7 +39,12 @@
       + '<div class="row" style="margin-top:12px"><button class="btn primary" id="share-copy" style="flex:1">Copy link</button>'
       + (navigator.share ? '<button class="btn" id="share-native" style="flex:1">Share…</button>' : "")
       + '<button class="btn" id="share-code">Copy code</button></div>'
+      + '<h4 style="margin:18px 0 8px">Invite via</h4>'
+      + ((typeof inviteStripHTML === "function")
+          ? inviteStripHTML(link, "Join my ONESKETCH board (code " + R.code + ") — draw, write, map, chat and code together live, no sign-up:")
+          : "")
       + '<p class="muted small">Friends can scan the QR with their phone camera — the room opens directly.</p>');
+    if (typeof bindInviteStrip === "function") bindInviteStrip(host);
     $("#share-copy").onclick = () => copyText(link, "Room link");
     $("#share-code").onclick = () => copyText(R.code, "Room code");
     const nat = $("#share-native");

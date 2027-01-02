@@ -737,7 +737,11 @@ async function route(){
     else if(parts[0]==="dashboard")await viewDashboard();
     else if(parts[0]==="teams")await viewTeams();
     else if(parts[0]==="account")await viewAccount();
-    else if(parts[0]==="room"&&parts[1])await viewRoom(decodeURIComponent(parts[1]));
+    else if(parts[0]==="create"){await ensureUser();
+      try{await createBoardFlow()}catch(e){toast(e.message,"err");await viewHome()}}
+    else if(parts[0]==="join"&&parts[1])await viewJoinWelcome(decodeURIComponent(parts[1]));
+    else if(parts[0]==="room"&&parts[1]){const rc=decodeURIComponent(parts[1]);await ensureUser();
+      if(isInviteArrival(rc))await viewJoinWelcome(rc);else await viewRoom(rc)}
     else if(parts[0]==="template"&&parts[1]){await ensureUser();await askGuestName();
       if(window.OSPro)await OSPro.handleTemplateRoute(decodeURIComponent(parts[1]));else await viewHome()}
     else if(parts[0]==="pricing"){await ensureUser();
