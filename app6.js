@@ -71,7 +71,7 @@
       };
   const readQueue = () => { const v = storeL.get(QUEUE_KEY, []); return Array.isArray(v) ? v : []; };
   const writeQueue = list => storeL.set(QUEUE_KEY, list.slice(-200));
-  const isNetworkErr = e => !navigator.onLine
+  const isNetworkErr = e => e.status === 0 || e.status >= 500 || !navigator.onLine
     || /network|not reachable|failed to fetch|load failed/i.test(String(e && e.message || e || ""));
   async function queuedApi(action, params) {
     try { return await origApi(action, params); }
@@ -95,7 +95,10 @@
     try {
       while (list.length) {
         try { await origApi(list[0].action, list[0].params); list.shift(); sent++; writeQueue(list); }
-        catch (e) { break; } // keep the rest for the next reconnect
+        catch (e) {
+          if (e.status >= 400 && e.status < 500 && e.status !== 429) { list.shift(); writeQueue(list); toastL("One offline change could not sync: " + e.message, "err"); }
+          else { setTimeout(flushQueue, 15000); break; }
+        }
       }
     } finally { P.flushing = false; }
     if (sent) {
@@ -116,7 +119,7 @@
   };
   const isTeacher = () => {
     const r = room(); if (!r) return false;
-    return r.role === "owner" || r.role === "admin" || !(r.room && r.room.ownerEmail);
+    return r.role === "owner" || r.role === "admin";
   };
   async function setClassroom(next) {
     const r = room(); if (!r) return;
@@ -152,7 +155,7 @@
   /* ---------- Phase 10: pan / zoom view ---------- */
   function baseScale() {
     const wrap = q("#boardwrap"), r = room();
-    if (wrap && wrap.clientWidth) return Math.min(wrap.clientWidth / BWv, wrap.clientHeight / BHv);
+    if (wrap && wrap.clientWidth) return Math.max(wrap.clientWidth / BWv, wrap.clientHeight / BHv); // cover = full-screen, matches fitBoard
     return (r && r.scale) || 0.5;
   }
   function applyView() {
@@ -333,7 +336,7 @@
 
   /* ---------- local board backup (Phase 11) ---------- */
   function backupBoard() {
-    const r = room(); if (!r || Date.now() - P.lastBackupAt < 4000) return;
+    const r = room(); if (!r || document.hidden || Date.now() - P.lastBackupAt < 30000) return;
     const strip = el => {
       const c = Object.assign({}, el);
       if (c.src && String(c.src).length > 50000) c.src = "";

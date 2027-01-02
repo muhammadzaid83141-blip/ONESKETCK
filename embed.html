@@ -1,0 +1,8 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ONESKETCH board (embed)</title><style>body{margin:0;font-family:system-ui}.bar{padding:10px 14px;background:#eef7fd;font-weight:700}
+a{color:#3f66c4}iframe{width:100%;height:calc(100dvh - 46px);border:0}</style></head><body>
+<div class="bar">ONESKETCH board · <a id="open" target="_blank" rel="noopener">Open full board ↗</a></div>
+<iframe id="f" title="ONESKETCH board"></iframe>
+<script>var code=(location.hash||"").replace("#","").toUpperCase();
+document.getElementById("f").src="/#/room/"+encodeURIComponent(code);
+document.getElementById("open").href="/#/join/"+encodeURIComponent(code);</script></body></html>

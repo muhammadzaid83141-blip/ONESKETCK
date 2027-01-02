@@ -2,6 +2,7 @@ const BW=1600,BH=1000;
 let R=null; // room state
 function cleanupRoom(){
   if(!R)return;
+  if(R.syncTimer)clearTimeout(R.syncTimer);
   R.timers.forEach(clearInterval);R.timers=[];
   if(R.voice&&R.voice.on)leaveVoice(true);
   window.removeEventListener("resize",fitBoard);
@@ -10,13 +11,20 @@ function cleanupRoom(){
 async function viewRoom(code){
   code=String(code||"").toUpperCase();
   await ensureUser();
-  if(!myName){await askGuestName()}
+  if(!myName){autoGuestName()}
   $("#app").innerHTML='<div class="wrap"><div class="spinner"></div><p class="muted" style="text-align:center">Opening room '+esc(code)+"…</p></div>";
   let d;
   try{d=await api("joinRoom",{code})}
   catch(e){
     $("#app").innerHTML=topbar()+'<main class="wrap"><div class="card glass center-box" style="text-align:center"><h2>Could not open room</h2>'
-      +'<p class="muted">'+esc(e.message)+'</p><a class="btn primary" href="#/dashboard">Go to dashboard</a></div></main>';return;
+      +'<p class="muted">'+esc(e.message)+'</p><p class="muted small">Check the code — codes never contain 0, O, 1, I or L.</p>'
+      +'<form id="retryf"><input class="field" id="retrycode" maxlength="200" value="'+esc(code)+'" aria-label="Room code" style="text-align:center;text-transform:uppercase">'
+      +'<button class="btn primary" type="submit" style="width:100%;margin-top:12px;padding:13px">Try again</button></form>'
+      +'<div class="row" style="margin-top:12px"><button class="btn" id="err-create" style="flex:1">+ Create my own board</button>'
+      +'<a class="btn" href="#/dashboard" style="flex:1">Dashboard</a></div></div></main>';
+    $("#retryf").onsubmit=ev=>{ev.preventDefault();const c=parseRoomCode($("#retrycode").value);if(c)location.hash="#/room/"+c;viewRoom(c)};
+    $("#err-create").onclick=async ev=>{ev.currentTarget.disabled=true;try{await createBoardFlow()}catch(err){toast(err.message,"err");ev.currentTarget.disabled=false}};
+    return;
   }
   rememberRoom(code);
   R={code,room:d.room,board:d.board||{strokes:[],elements:[],codeDocs:[]},role:d.role||"member",
@@ -24,7 +32,7 @@ async function viewRoom(code){
      tool:"move",place:null,penColor:"#3c3663",penSize:5,elColor:STICKY[0],
      selected:null,drawing:null,dragging:null,editing:false,dirty:false,
      peers:[],cursor:{x:-100,y:-100},timers:[],panel:null,chatAfter:0,chat:[],unread:0,
-     since:{strokes:0,elements:0,docs:0,chat:0,legacy:0,state:0,votes:0,comments:0,hands:0,submissions:0},roomState:d.state||null,votes:d.votes||[],comments:d.comments||[],hands:d.hands||[],submissions:d.submissions||[],syncTimer:null,syncBusy:false,syncFails:0,
+     since:{strokes:0,elements:0,docs:0,chat:0,legacy:0,state:0,votes:0,comments:0,hands:0,submissions:0,extras:0},extras:d.extras||[],roomState:d.state||null,votes:d.votes||[],comments:d.comments||[],hands:d.hands||[],submissions:d.submissions||[],syncTimer:null,syncBusy:false,syncFails:0,
      presenceDirty:true,lastPresenceAt:0,pending:{},laser:null,codeDirty:false,
      codeDocId:null,voice:{on:false,muted:false,stream:null,pcs:{},audios:{},after:0,speaking:false,level:0,status:{},seenAt:{}},
      scale:0.5,teams:[]};
@@ -42,25 +50,29 @@ function renderRoomShell(){
     +'<header class="room-head glass"><a class="btn small" href="#/dashboard" title="Back">←</a>'
     +'<span class="rname" id="rname">'+esc(R.room.name||"Untitled board")+"</span>"
     +'<button class="btn small" id="copycode" title="Copy room code"><span class="codechip" style="border:none;background:none;padding:0">'+esc(R.code)+"</span> ⧉</button>"
-    +'<span class="spacer"></span><span class="presence" id="presence"></span>'
-    +'<button class="btn small" id="fsbtn" title="Full screen">⛶</button>'
+    +'<span class="spacer"></span><span class="save-state" id="savestate" title="Autosave status">Saved ✓</span><span class="conn-dot" id="conndot" title="Connection"></span><span class="presence" id="presence"></span><button class="btn small" id="darkbtn" title="Dark board" aria-label="Toggle dark board">🌙</button>'
+    +(document.fullscreenEnabled?'<button class="btn small" id="fsbtn" title="Full screen" aria-label="Full screen">⛶</button>':"")
     +'<button class="btn small" id="settingsbtn" title="Room settings">⚙</button></header>'
     +(can?"":'<div class="viewonly glass-soft">👀 View only — you can chat and talk</div>')
     +'<div class="board-wrap" id="boardwrap">'
-    +'<div class="board" id="board"><canvas class="strokes" id="strokes" width="'+BW+'" height="'+BH+'"></canvas>'
+    +'<div class="board" id="board"><canvas class="strokes" id="strokes" role="img" aria-label="Shared whiteboard" width="'+BW+'" height="'+BH+'"></canvas>'
     +'<svg class="wires" id="wires" viewBox="0 0 '+BW+" "+BH+'"></svg>'
     +'<div class="els" id="els"></div><div class="cursors" id="cursors"></div></div>'
     +(can?mainToolbarHTML():"")
     +'<div class="side-fabs">'
-    +'<button class="fab" id="fab-chat" title="Chat">💬</button>'
-    +'<button class="fab" id="fab-voice" title="Voice">🎙️</button>'
-    +(can?'<button class="fab" id="fab-code" title="Code canvas">&lt;/&gt;</button>':"")
-    +'<button class="fab" id="fab-save" title="Save &amp; export">💾</button>'
-    +'<button class="fab" id="fab-share" title="Share link &amp; QR">🔗</button></div>'
+    +'<button class="fab" id="fab-chat" title="Chat" aria-label="Chat">💬</button>'
+    +'<button class="fab" id="fab-voice" title="Voice" aria-label="Voice">🎙️</button>'
+    +(can?'<button class="fab" id="fab-code" title="Code canvas" aria-label="Code canvas">&lt;/&gt;</button>':"")
+    +'<button class="fab" id="fab-save" title="Save &amp; export" aria-label="Save and export">💾</button>'
+    +'<button class="fab" id="fab-share" title="Share link &amp; QR" aria-label="Share link and QR">🔗</button>'
+    +'<button class="fab" id="fab-extra" title="More fun &amp; tools" aria-label="More fun and tools">✨</button></div>'
     +'<div id="featurehost"></div><div id="panelhost"></div><div id="selhost"></div><div id="editorhost"></div>'
     +"</div></div>";
   $("#copycode").onclick=()=>copyText(R.code,"Room code");
-  $("#fsbtn").onclick=toggleFullscreen;
+  const fsb=$("#fsbtn");if(fsb)fsb.onclick=toggleFullscreen;
+  const applyDark=()=>{const d=store.get("os_dark_board",false);$("#roomroot").classList.toggle("dark-board",!!d);$("#darkbtn").textContent=d?"☀️":"🌙"};
+  $("#darkbtn").onclick=()=>{store.set("os_dark_board",!store.get("os_dark_board",false));applyDark()};applyDark();
+  updateEmptyHint();maybeCoach();
   $("#settingsbtn").onclick=()=>openPanel(R.panel==="settings"?null:"settings");
   bindMainToolbar();
   $("#fab-chat").onclick=()=>openPanel(R.panel==="chat"?null:"chat");
@@ -68,14 +80,30 @@ function renderRoomShell(){
   const fc=$("#fab-code");if(fc)fc.onclick=()=>openPanel(R.panel==="code"?null:"code");
   $("#fab-save").onclick=()=>openPanel(R.panel==="save"?null:"save");
   $("#fab-share").onclick=()=>openPanel(R.panel==="share"?null:"share");
+  $("#fab-extra").onclick=()=>openPanel(R.panel==="extra"?null:"extra");
   bindBoardPointer();renderPresence();
-  setTimeout(()=>{if(R)loadFeatures().catch(()=>{})},700);
+  if(!window.__osKeys){window.__osKeys=true;document.addEventListener("keydown",e=>{
+    const t=e.target;if(t&&(["INPUT","TEXTAREA","SELECT"].includes(t.tagName)||t.isContentEditable))return;
+    if(!R)return;
+    if(e.key==="?"){toast("Shortcuts: Ctrl+Z undo · Delete remove · Enter edit · Arrows move · Esc close panel · ? help")}
+    else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"){e.preventDefault();undoMyStroke()}
+    else if(e.key==="Escape"){if(R.panel)openPanel(null);else if(R.place){R.place=null;R.tool="move";refreshMainbar()}}
+  })}
+  if(window.requestIdleCallback)requestIdleCallback(()=>{if(R)loadFeatures().catch(()=>{})},{timeout:4000});else setTimeout(()=>{if(R)loadFeatures().catch(()=>{})},2500);
 }
 /* Main tools always at front; secondary tools hidden inside + button */
+const svgIc=p=>'<svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+p+'</svg>';
 const MAIN_TOOLS=[
-  ["move","✋","Move"],["pen","✏️","Pen"],["pencil","✎","Pencil"],["marker","🖍️","Marker"],
-  ["brush","🖌️","Brush"],["eraser","🧽","Eraser"],["text","T","Text"],["sticky","🗒️","Sticky"],
-  ["shape:box","▭","Shape"],["arrow","➜","Arrow"]];
+  ["move",svgIc('<path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/>'),"Move"],
+  ["pen",svgIc('<path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>'),"Pen"],
+  ["pencil",svgIc('<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>'),"Pencil"],
+  ["marker",svgIc('<path d="m9 11-6 6v3h9l3-3M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>'),"Marker"],
+  ["brush",svgIc('<path d="m14.6 12.6 8-8a2.1 2.1 0 0 0-3-3l-8 8M9 15c-2 0-4 1-5 5 4-1 5-3 5-5Z"/>'),"Brush"],
+  ["eraser",svgIc('<path d="m7 21-4.3-4.3a2.4 2.4 0 0 1 0-3.4l9.6-9.6a2.4 2.4 0 0 1 3.4 0l5.6 5.6a2.4 2.4 0 0 1 0 3.4L13 21M22 21H7"/>'),"Eraser"],
+  ["text",svgIc('<path d="M4 7V4h16v3M12 4v16M9 20h6"/>'),"Text"],
+  ["sticky",svgIc('<path d="M5 3h14v14l-5 4H5Z M19 17h-5v4"/>'),"Sticky"],
+  ["shape:box",svgIc('<rect x="3" y="5" width="18" height="14" rx="2"/>'),"Shape"],
+  ["arrow",svgIc('<path d="M4 12h15M13 5l7 7-7 7"/>'),"Arrow"]];
 const DRAW_TOOLS=["pen","pencil","marker","brush","spray","highlighter","eraser"];
 function mainToolbarHTML(){
   return '<div class="mainbar glass" id="mainbar" role="toolbar" aria-label="Main tools">'
@@ -86,6 +114,24 @@ function mainToolbarHTML(){
     +'<button class="mt" id="mt-undo" title="Undo my stroke"><span>↩</span><small>Undo</small></button>'
     +'<button class="mt plus" id="toolsbtn" title="More tools"><span>+</span><small>More</small></button>'
     +'</div>';
+}
+function updateEmptyHint(){
+  const wrap=$("#boardwrap");if(!wrap||!R)return;let h=$("#emptyhint");
+  const empty=!R.board.strokes.length&&!R.board.elements.length;
+  if(empty&&R.canEdit){if(!h){h=document.createElement("div");h.id="emptyhint";h.className="empty-hint";
+    h.innerHTML='<div class="eh-title">✏️ Draw here</div><div class="eh-sub">or start from a template</div><div class="eh-chips">'
+      +[["mindmap","🗺 Mind map"],["kanban","▦ Kanban"],["brainstorm","💡 Brainstorm"]].map(([k,l])=>'<button class="btn small" data-eh="'+k+'">'+l+"</button>").join("")+"</div>";
+    wrap.appendChild(h);
+    h.querySelectorAll("[data-eh]").forEach(b=>b.onclick=async()=>{try{const d=await api("createTemplateRoom",{template:b.dataset.eh});location.hash="#/room/"+d.room.code}catch(e){toast(e.message,"err")}});
+  }}else if(h)h.remove();
+}
+function maybeCoach(){
+  if(store.get("os_coach_done",false))return;const wrap=$("#boardwrap");if(!wrap)return;
+  const steps=["1️⃣ Pick a tool below — main tools are here, everything else is in + More.","2️⃣ Tap 🔗 to invite friends by link or QR — they join as guests.","3️⃣ Chat 💬 and voice 🎙️ are on the side. Press ? anytime for shortcuts."];
+  let i=0;const d=document.createElement("div");d.className="coach glass";d.setAttribute("role","dialog");d.setAttribute("aria-label","Quick tour");
+  const show=()=>{d.innerHTML='<p>'+steps[i]+'</p><div class="row"><button class="btn small" id="coach-skip">Skip</button><button class="btn small primary" id="coach-next" style="flex:1">'+(i<2?"Next":"Got it ✓")+"</button></div>";
+    d.querySelector("#coach-skip").onclick=done;d.querySelector("#coach-next").onclick=()=>{i++;i<3?show():done()}};
+  const done=()=>{store.set("os_coach_done",true);d.remove()};wrap.appendChild(d);show();
 }
 function refreshMainbar(){
   const bar=$("#mainbar");if(!bar||!R)return;
@@ -104,7 +150,8 @@ function bindMainToolbar(){
   const bar=$("#mainbar");if(!bar)return;
   bar.querySelectorAll("[data-mt]").forEach(b=>b.onclick=()=>setTool(b.dataset.mt));
   bar.querySelectorAll("[data-mc]").forEach(b=>b.onclick=()=>{
-    R.penColor=b.dataset.mc;if(!DRAW_TOOLS.includes(R.tool))R.tool="pen";R.place=null;refreshMainbar()});
+    R.penColor=b.dataset.mc;let rec=store.get("os_recent_colors",[]);rec=[b.dataset.mc,...rec.filter(c=>c!==b.dataset.mc)].slice(0,6);store.set("os_recent_colors",rec);
+    if(!DRAW_TOOLS.includes(R.tool))R.tool="pen";R.place=null;refreshMainbar()});
   const sz=$("#mt-size");if(sz)sz.onclick=()=>{
     const sizes=[3,5,8,12,18];R.penSize=sizes[(sizes.indexOf(R.penSize)+1)%sizes.length]||5;refreshMainbar()};
   const un=$("#mt-undo");if(un)un.onclick=undoMyStroke;
@@ -113,7 +160,7 @@ function bindMainToolbar(){
 async function undoMyStroke(){
   if(!R)return;
   try{const d=await api("undoStroke",{code:R.code,clientId});
-    if(d.removedId){R.board.strokes=R.board.strokes.filter(s=>s.id!==d.removedId);redrawStrokes()}
+    if(d.removedId){R.board.strokes=R.board.strokes.filter(s=>s.id!==d.removedId);redrawStrokes()}else toast("Nothing of yours to undo.")
   }catch(e){toast(e.message,"err")}
 }
 function toggleFullscreen(){
@@ -153,7 +200,8 @@ function drawStroke(ctx,s){
     :s.tool==="brush"?base*2.2:base;
   if(s.tool==="spray"){
     ctx.fillStyle=s.color;ctx.globalAlpha=.55;
-    pts.forEach(pt=>{for(let i=0;i<14;i++){const a=Math.random()*6.283,r=Math.random()*base*2.4;
+    let seed=0;String(s.id||"").split("").forEach(ch=>seed=(seed*31+ch.charCodeAt(0))>>>0);const rnd=()=>{seed=(seed*1664525+1013904223)>>>0;return seed/4294967296};
+    pts.forEach(pt=>{for(let i=0;i<14;i++){const a=rnd()*6.283,r=rnd()*base*2.4;
       ctx.fillRect(pt[0]+Math.cos(a)*r,pt[1]+Math.sin(a)*r,2.2,2.2)}});
     ctx.restore();return;
   }
@@ -178,7 +226,7 @@ function shapeBg(el){
 }
 function elementHTML(el){
   const sel=R.selected===el.id?" selected":"";
-  const base='class="el el-'+esc(el.type)+sel+'" data-id="'+esc(el.id)+'" style="left:'+el.x+"px;top:"+el.y+"px;width:"+(el.w||220)+"px;height:"+(el.h||120)+"px;"
+  const base='class="el el-'+esc(el.type)+sel+'" data-id="'+esc(el.id)+'" tabindex="0" role="button" aria-label="'+esc(el.type+": "+String(el.text||"").slice(0,60))+'" style="left:'+el.x+"px;top:"+el.y+"px;width:"+(el.w||220)+"px;height:"+(el.h||120)+"px;"
     +(el.fontSize?"font-size:"+el.fontSize+"px;":"")+(el.z?"z-index:"+el.z+";":"");
   let inner="";
   if(el.type==="sticky")inner=esc(el.text||"");
@@ -193,13 +241,13 @@ function elementHTML(el){
   else if(el.type==="table"){
     inner="<table>"+(el.rows||[]).map((row,ri)=>"<tr>"+row.map(cell=>"<td>"+esc(cell)+"</td>").join("")+"</tr>").join("")+"</table>";
   }
-  else if(el.type==="image")inner=el.src?'<img src="'+el.src+'" alt="Shared image" draggable="false" style="width:100%;height:100%;object-fit:contain;border-radius:12px;pointer-events:none">':"🖼️";
+  else if(el.type==="image")inner=(el.src&&/^data:image\//.test(el.src))?'<img src="'+esc(el.src)+'" alt="Shared image" loading="lazy" decoding="async" draggable="false" style="width:100%;height:100%;object-fit:contain;border-radius:12px;pointer-events:none">':"🖼️";
   else if(el.type==="codeblock"){
     inner='<span class="clang">'+esc(el.lang||"code")+"</span>"+esc(el.text||"");
   }
   else if(el.type==="frame")inner='<span class="frame-label">▦ '+esc(el.text||"Frame")+"</span>";
   else if(el.type==="file")inner='<div class="filecard"><span class="file-ic">📄</span><b>'+esc(el.fileName||"PDF file")+'</b>'
-    +(el.src?'<a class="btn small primary" href="'+el.src+'" download="'+esc(el.fileName||"file.pdf")+'">Download PDF</a>':"")
+    +((el.src&&/^data:application\/pdf/.test(el.src))?'<a class="btn small primary" href="'+esc(el.src)+'" download="'+esc(el.fileName||"file.pdf")+'">Download PDF</a>':"")
     +'<span class="muted small">Draw over the page images to annotate</span></div>';
   const voteCount=(R.votes&&R.roomState&&R.roomState.voting)
     ?R.votes.filter(v=>v.sessionId===R.roomState.voting.sessionId)
@@ -209,11 +257,15 @@ function elementHTML(el){
   return "<div "+base+bg+'">'+inner+(R.canEdit?'<span class="resize" data-resize="1">⤡</span>':"")+"</div>";
 }
 function renderElements(){
-  const host=$("#els");if(!host||!R)return;
+  const host=$("#els");if(!host||!R)return;updateEmptyHint();
   host.innerHTML=R.board.elements.filter(e=>!e.hidden&&e.type!=="connector"&&e.type!=="arrow"&&e.type!=="line")
     .slice().sort((a,b)=>((a.type==="frame"?0:1)-(b.type==="frame"?0:1))||((a.z||0)-(b.z||0))).map(elementHTML).join("");
   host.querySelectorAll(".el").forEach(node=>{
     node.addEventListener("pointerdown",onElementPointerDown);
+    node.addEventListener("keydown",e=>{const el=elById(node.dataset.id);if(!el||!R.canEdit)return;
+      if(e.key==="Enter"){e.preventDefault();openEditor(el)}
+      else if(e.key==="Delete"||e.key==="Backspace"){e.preventDefault();R.board.elements=R.board.elements.filter(x=>x.id!==el.id);R.selected=null;renderElements();renderWires();api("deleteElement",{code:R.code,id:el.id}).catch(err=>toast(err.message,"err"))}
+      else if(e.key.startsWith("Arrow")){e.preventDefault();const st=e.shiftKey?20:4;if(e.key==="ArrowLeft")el.x-=st;if(e.key==="ArrowRight")el.x+=st;if(e.key==="ArrowUp")el.y-=st;if(e.key==="ArrowDown")el.y+=st;renderElements();renderWires();saveElement(el);const n2=$('#els .el[data-id="'+el.id+'"]');if(n2)n2.focus()}});
     node.querySelectorAll("[data-check]").forEach(cb=>{
       cb.addEventListener("pointerdown",e=>e.stopPropagation());
       cb.addEventListener("change",()=>{
@@ -238,10 +290,12 @@ function renderWires(){
       const x1=el.x,y1=el.y,x2=el.x+(el.w||220),y2=el.y+(el.h||0);
       h+='<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="'+esc(el.color||"#5b7fd9")+'" stroke-width="5" stroke-linecap="round"'
         +(el.type==="arrow"?' marker-end="url(#ah)"':"")+"/>";
+      h+='<line data-wire="'+esc(el.id)+'" x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="transparent" stroke-width="36" style="pointer-events:stroke;cursor:pointer"/>';
       if(el.text)h+='<text x="'+((x1+x2)/2)+'" y="'+((y1+y2)/2-10)+'" font-size="20" fill="#3c3663" text-anchor="middle">'+esc(el.text)+"</text>";
     }
   });
   svg.innerHTML=h;
+  svg.querySelectorAll("[data-wire]").forEach(n=>n.addEventListener("pointerdown",e=>{e.stopPropagation();R.selected=n.dataset.wire;renderElements();renderWires()}));
 }
 async function saveElement(el){
   if(!R||!R.canEdit)return;R.pending[el.id]=Date.now();
@@ -334,7 +388,7 @@ function bindBoardPointer(){
       }
       const node=$('#els .el[data-id="'+el.id+'"]');
       if(node){node.style.left=el.x+"px";node.style.top=el.y+"px";node.style.width=el.w+"px";node.style.height=el.h+"px"}
-      renderWires();
+      if(!R._wireRaf)R._wireRaf=requestAnimationFrame(()=>{R._wireRaf=0;renderWires()});
     }
   });
   const finish=async()=>{
@@ -394,7 +448,7 @@ async function placeElement(place,p){
   else if(place.startsWith("shape:"))el=defaultElement("shape",p,{shape:place.slice(6),text:place.slice(6)==="diamond"?"Decision":""});
   else el=defaultElement(place,p);
   R.board.elements.push(el);R.selected=el.id;
-  if(el.type!=="arrow"&&el.type!=="line"){R.place=null;R.tool="move"}
+  R.place=null;R.tool="move"
   renderElements();renderWires();saveElement(el);refreshMainbar();
   if(["text","sticky","node","codeblock","checklist","table","shape","frame"].includes(el.type))openEditor(el);
   if(R.panel==="tools")openPanel(null);
@@ -438,6 +492,7 @@ function openEditor(el){
     }
     close();renderElements();renderWires();saveElement(el);
   };
-  const first=host.querySelector("textarea,input");if(first)first.focus();
+  host.onkeydown=e=>{if(e.key==="Escape"){e.preventDefault();close()}if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();$("#ed-done").click()}};
+  const first=host.querySelector("textarea,input");if(first){first.focus();if(first.select&&/^(New note|Double-tap to edit|Idea|Shape|Frame)$/.test(first.value.trim()))first.select()}
 }
 /* templates */

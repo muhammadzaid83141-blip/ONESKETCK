@@ -49,10 +49,16 @@ function loadFeatures(){
   });
   return featuresPromise;
 }
+let extraPromise=null;
+function loadExtra(){if(window.OSExtra)return Promise.resolve(window.OSExtra);
+  if(!extraPromise)extraPromise=new Promise((resolve,reject)=>{const sc=document.createElement("script");sc.src="/app7.js";sc.defer=true;
+    sc.onload=()=>resolve(window.OSExtra);sc.onerror=()=>{extraPromise=null;reject(new Error("load"))};document.head.appendChild(sc)});
+  return extraPromise}
 function openFeaturePanel(name,host){
   host.innerHTML='<section class="panel glass side-panel"><div class="spinner" style="margin:24px auto"></div></section>';
   loadFeatures().then(f=>{if(R&&R.panel===name)f.renderPanel(name,host)})
-    .catch(e=>toast(e.message,"err"));
+    .catch(e=>{host.innerHTML='<section class="panel glass side-panel"><button class="close-x" id="pf-close" aria-label="Close">✕</button><h3>Could not load</h3><p class="muted">This feature failed to load — check your connection.</p><button class="btn primary" id="pf-retry" style="width:100%">Retry</button></section>';
+      $("#pf-close").onclick=()=>openPanel(null);$("#pf-retry").onclick=()=>openFeaturePanel(name,host)});
 }
 /* panels */
 function openPanel(name){
@@ -65,6 +71,7 @@ function openPanel(name){
   else if(name==="voice")renderVoicePanel(host);
   else if(name==="code")renderCodePanel(host);
   else if(name==="save")renderSavePanel(host);
+  else if(name==="extra"){loadExtra().then(m=>{if(R&&R.panel==="extra")m.render(host)}).catch(()=>toast("Could not load extras — check connection.","err"))}
   else if(["share","boardai","present","session"].includes(name))openFeaturePanel(name,host);
   else if(["ai","classroom","pro","app"].includes(name)){if(window.OSPro)OSPro.renderPanel(name,host);else host.innerHTML=""}
 }
@@ -77,7 +84,7 @@ function renderToolsPanel(host){
   panelShell(host,"tools-panel","+ More tools",
     '<p class="muted small" style="margin-top:0">Main tools are on the front bar. Everything else lives here.</p>'
     +'<div class="toolgroup">Draw more</div><div class="toolgrid">'
-    +toolBtn("highlighter","🖍️","Highlighter")+toolBtn("spray","💨","Spray")+toolBtn("laser","🔴","Laser pointer")+"</div>"
+    +toolBtn("pencil","✎","Pencil")+toolBtn("marker","🖍️","Marker")+toolBtn("brush","🖌️","Brush")+toolBtn("highlighter","🖍️","Highlighter")+toolBtn("spray","💨","Spray")+toolBtn("laser","🔴","Laser pointer")+"</div>"
     +'<div class="swatches" id="pencolors">'+["#3c3663","#5b7fd9","#7a5fd0","#e05a8a","#2e9e6b","#e8912d","#d6455a","#2aa5b8","#111111","#ffffff"].map(c=>
       '<button class="swatch'+(R.penColor===c?" sel":"")+'" data-pc="'+c+'" style="background:'+c+'" aria-label="pen colour"></button>').join("")+"</div>"
     +'<label class="lbl">Size <span id="pensizeval">'+R.penSize+'</span></label><input class="field" id="pensize" type="range" min="2" max="20" value="'+R.penSize+'">'
@@ -211,16 +218,17 @@ function renderChatPanel(host){
     const msg={id:uid(),name:myName,color:myColor,text,at:Date.now(),clientId};
     R.chat.push(msg);renderChatMsgs();
     try{await api("sendMessage",{code:R.code,id:msg.id,clientId,name:myName,color:myColor,text});syncNow()}
-    catch(err){toast(err.message,"err");input.value=text}};
+    catch(err){if(!err.queued&&!(err.status===0)){R.chat=R.chat.filter(m=>m.id!==msg.id);renderChatMsgs()}toast(err.message,"err");input.value=text}};
   $("#chatinput").focus();
 }
 function renderChatMsgs(){
   const host=$("#chatmsgs");if(!host||!R)return;
+  const nearBottom=host.scrollHeight-host.scrollTop-host.clientHeight<120;
   host.innerHTML=R.chat.length?R.chat.map(m=>
     '<div class="msg'+(m.clientId===clientId?" mine":"")+'"><div class="who" style="color:'+esc(m.color||"#5b7fd9")+'">'+esc(m.name||"Guest")+'</div>'
     +esc(m.text)+'<div class="when">'+new Date(m.at).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})+"</div></div>").join("")
     :'<div class="empty">No messages yet — say hello 👋</div>';
-  host.scrollTop=host.scrollHeight;
+  if(nearBottom)host.scrollTop=host.scrollHeight;
 }
 function updateChatBadge(){
   const b=$("#fab-chat");if(!b||!R)return;
@@ -283,6 +291,12 @@ function wrapText(ctx,text,x,y,maxW,lineH,maxLines){
   return y+lineH;
 }
 const exportImages={};
+async function preloadExportImages(){
+  const jobs=R.board.elements.filter(e=>e.type==="image"&&e.src).map(e=>{
+    if(!exportImages[e.id]){const im=new Image();im.src=e.src;exportImages[e.id]=im}
+    const im=exportImages[e.id];return im.decode?im.decode().catch(()=>{}):Promise.resolve()});
+  await Promise.all(jobs);
+}
 function renderBoardCanvas(){
   R.board.elements.filter(e=>e.type==="image"&&e.src&&!exportImages[e.id]).forEach(e=>{
     const im=new Image();im.src=e.src;exportImages[e.id]=im});
@@ -363,11 +377,11 @@ function renderBoardCanvas(){
   ctx.fillText("ONESKETCH · "+(R.room.name||"")+" · "+R.code,22,BH-32);
   return c;
 }
-function exportPNG(){
-  renderBoardCanvas().toBlob(b=>{downloadBlob(b,"onesketch-"+R.code+".png");toast("PNG downloaded.","ok")},"image/png");
+async function exportPNG(){
+  await preloadExportImages();renderBoardCanvas().toBlob(b=>{downloadBlob(b,"onesketch-"+R.code+".png");toast("PNG downloaded.","ok")},"image/png");
 }
-function exportPDF(){
-  const c=renderBoardCanvas();
+async function exportPDF(){
+  await preloadExportImages();const c=renderBoardCanvas();
   c.toBlob(async b=>{
     const jpg=new Uint8Array(await b.arrayBuffer());
     const enc=s=>new TextEncoder().encode(s);

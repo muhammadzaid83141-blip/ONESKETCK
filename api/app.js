@@ -60,7 +60,7 @@ function sanitizeElement(el) {
     x: num(el.x, 0, BOARD_W, 0),
     y: num(el.y, 0, BOARD_H, 0),
     w: num(el.w, 0, BOARD_W, 200),
-    h: num(el.h, 0, BOARD_H, 120),
+    h: num(el.h, -BOARD_H, BOARD_H, 120),
     text: raw(el.text, 5000),
     color: color(el.color, '#FFF3B0'),
     fontSize: num(el.fontSize, 8, 96, 18),
@@ -278,10 +278,10 @@ async function snapshotRoom(room, name, by, boardArg) {
   return meta;
 }
 const roomPayload = async (room, access) => {
-  const [board, stateEnts, voteEnts, commentEnts, handEnts, submissionEnts] = await Promise.all([
+  const [board, stateEnts, voteEnts, commentEnts, handEnts, submissionEnts, extraEnts] = await Promise.all([
     assembleBoard(room), loadEntities(room.code, 'state'), loadEntities(room.code, 'votes'),
     loadEntities(room.code, 'comments'), loadEntities(room.code, 'hands'),
-    loadEntities(room.code, 'submissions'),
+    loadEntities(room.code, 'submissions'), loadEntities(room.code, 'extras'),
   ]);
   return {
     room: roomMeta(room), board,
@@ -289,7 +289,7 @@ const roomPayload = async (room, access) => {
     votes: voteEnts.map(stripTs),
     comments: commentEnts.map(stripTs),
     hands: handEnts.map(stripTs),
-    submissions: submissionEnts.map(stripTs),
+    submissions: isTeacher(room, access.role, access.canEdit) ? submissionEnts.map(stripTs) : [], extras: extraEnts.map(stripTs),
     role: access.role, canEdit: access.canEdit, canView: access.canView, version: room.version,
     serverNow: now(),
   };
@@ -420,6 +420,15 @@ function assertRoomQuota(user) {
 }
 
 // ---- actions ----
+const rateBuckets = globalThis.__osRate || (globalThis.__osRate = new Map());
+function rateLimit(ctx, group, limit, windowMs) {
+  const ip = String((ctx.req.headers && (ctx.req.headers['x-forwarded-for'] || ctx.req.headers['x-real-ip'])) || 'unknown').split(',')[0].trim();
+  const key = group + ':' + ip + ':' + (ctx.email || '');
+  const t = now(); const arr = (rateBuckets.get(key) || []).filter((x) => t - x < windowMs);
+  if (arr.length >= limit) fail(429, 'Too many tries — please wait a minute and try again.');
+  arr.push(t); rateBuckets.set(key, arr);
+  if (rateBuckets.size > 5000) rateBuckets.clear();
+}
 const actions = {
   async health() {
     return {
@@ -464,6 +473,7 @@ const actions = {
 
   // -- auth --
   async signup(ctx) {
+    rateLimit(ctx, 'auth', 10, 60000);
     const { body, res } = ctx;
     const name = s(body.name, 60);
     const email = s(body.email, 200).toLowerCase();
@@ -482,6 +492,7 @@ const actions = {
     return { user: publicUser(user) };
   },
   async login(ctx) {
+    rateLimit(ctx, 'auth', 15, 60000);
     const email = s(ctx.body.email, 200).toLowerCase();
     const user = await loadUser(email);
     if (user && !user.pw) fail(401, 'This account uses Google login. Tap Continue with Google.');
@@ -530,6 +541,7 @@ const actions = {
 
   // -- rooms --
   async createRoom(ctx) {
+    rateLimit(ctx, 'create', 30, 60000);
     const { body, user } = ctx;
     assertRoomQuota(user);
     let teamId = s(body.teamId, 64) || null;
@@ -587,7 +599,7 @@ const actions = {
     if (writes.length) await Promise.all(writes); // presence must land before peers are read
     // ONE index list for every entity in the room (was 7 lists = slow poll)
     const all = await listJson(`e/${room.code}/`);
-    const byKind = { strokes: [], elements: [], docs: [], chat: [], presence: [], state: [], votes: [], comments: [], hands: [], submissions: [] };
+    const byKind = { strokes: [], elements: [], docs: [], chat: [], presence: [], state: [], votes: [], comments: [], hands: [], submissions: [], extras: [] };
     const sigList = [];
     const chunkList = [];
     for (const b of all) {
@@ -601,6 +613,7 @@ const actions = {
     }
     const changed = {};
     const manifest = {};
+    let hasMore = false;
     // Collect everything this poll needs, then fetch it in ONE batched
     // HMGET (one Redis round trip) instead of one pipeline per kind.
     const jobs = []; // {path, kind, ts}
@@ -611,7 +624,9 @@ const actions = {
         for (const x of list) jobs.push({ path: x.pathname, kind: 'peers', ts: x.uploadedAt });
       } else {
         const from = Number(since[kind]) || 0;
-        for (const x of list.filter((y) => y.uploadedAt > from).slice(-300)) {
+        const pending = list.filter((y) => y.uploadedAt > from).sort((a, z) => a.uploadedAt - z.uploadedAt);
+        if (pending.length > 300) hasMore = true;
+        for (const x of pending.slice(0, 300)) {
           jobs.push({ path: x.pathname, kind, ts: x.uploadedAt });
         }
       }
@@ -664,11 +679,12 @@ const actions = {
       codeDocs: changed.docs || [], chat: changed.chat || [],
       state: changed.state || [], votes: changed.votes || [],
       comments: changed.comments || [], hands: changed.hands || [],
-      submissions: changed.submissions || [],
-      peers: changed.peers || [], signals, vchunks,
+      submissions: isTeacher(room, access.role, access.canEdit) ? (changed.submissions || []) : [], hasMore,
+      peers: changed.peers || [], signals, vchunks, extras: changed.extras || [],
     };
   },
   async joinRoom(ctx) {
+    rateLimit(ctx, 'join', 60, 60000);
     const { room, ...access } = await requireAccess(ctx.body.code, ctx.email, 'view');
     await rememberRoom(ctx.user, room.code);
     return roomPayload(room, access);
@@ -705,7 +721,7 @@ const actions = {
   },
   async claimRoom(ctx) {
     const user = ctx.requireUser();
-    const room = await requireRoom(ctx.body.code);
+    const { room } = await requireAccess(ctx.body.code, ctx.email, 'view');
     if (room.ownerEmail) fail(409, 'This room already has an owner');
     room.ownerEmail = user.email;
     room.updatedAt = now();
@@ -731,7 +747,7 @@ const actions = {
     return {};
   },
   async duplicateRoom(ctx) {
-    const { room } = await requireAccess(ctx.body.code, ctx.email, 'view');
+    const { room } = await requireAccess(ctx.body.code, ctx.email, 'edit');
     const copy = await newRoom({
       name: `${room.name} copy`, visibility: 'open', teamId: null,
       ownerEmail: ctx.user ? ctx.user.email : null,
@@ -742,7 +758,7 @@ const actions = {
     return { room: roomMeta(copy), role: access.role, canEdit: access.canEdit, canView: access.canView };
   },
   async exportRoom(ctx) {
-    const { room } = await requireAccess(ctx.body.code, ctx.email, 'view');
+    const { room } = await requireAccess(ctx.body.code, ctx.email, 'edit');
     const [board, messages] = await Promise.all([assembleBoard(room), loadChat(room.code)]);
     return {
       backup: {
@@ -1132,6 +1148,7 @@ const actions = {
   // project; otherwise returns mode:'local' and the client builds an
   // honest "Smart layout" from the prompt (never labelled AI).
   async boardAI(ctx) {
+    rateLimit(ctx, 'ai', 30, 60000);
     await requireAccess(ctx.body.code, ctx.email, 'edit');
     const prompt = s(ctx.body.prompt, 500);
     const kind = ['mindmap', 'flowchart', 'brainstorm'].includes(ctx.body.kind) ? ctx.body.kind : 'mindmap';
@@ -1209,6 +1226,33 @@ const actions = {
     return {};
   },
 
+  // -- generic synced extras: reactions, anon questions, polls, game --
+  async upsertExtra(ctx) {
+    const { room, canEdit } = await requireAccess(ctx.body.code, ctx.email, 'view');
+    const item = ctx.body.item && typeof ctx.body.item === 'object' ? ctx.body.item : {};
+    const kind = s(item.kind, 24);
+    if (!['reaction','anon','poll','pollvote','game','guess'].includes(kind)) fail(400, 'Unknown item type');
+    if (['poll','game'].includes(kind) && !canEdit) fail(403, 'Only editors can start this');
+    const clean = { id: s(item.id, 64) || newId('x'), kind,
+      text: s(item.text, 500), emoji: s(item.emoji, 8), name: s(item.name, 60),
+      clientId: s(item.clientId, 64), at: now(),
+      options: (Array.isArray(item.options) ? item.options : []).slice(0, 6).map((o) => s(o, 80)).filter(Boolean),
+      choice: num(item.choice, -1, 5, -1), pollId: s(item.pollId, 64),
+      word: kind === 'game' ? s(item.word, 40) : '', score: num(item.score, 0, 100000, 0),
+      open: item.open !== false };
+    await saveJson(entPath(room.code, 'extras', clean.id), clean);
+    return { item: clean };
+  },
+  async deleteExtra(ctx) {
+    const { room, role, canEdit } = await requireAccess(ctx.body.code, ctx.email, 'view');
+    const id = s(ctx.body.id, 64);
+    const item = await loadJson(entPath(room.code, 'extras', id));
+    if (!item) return {};
+    const mine = item.clientId && item.clientId === s(ctx.body.clientId, 64);
+    if (!canEdit && !mine && role !== 'owner') fail(403, 'Only an editor or the author can delete this');
+    await deleteJson(entPath(room.code, 'extras', id));
+    return {};
+  },
   // -- classroom: hands, submissions, attendance --
   async raiseHand(ctx) {
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'view');
@@ -1287,6 +1331,7 @@ const actions = {
 
   // -- AI: board summary + sketch cleanup (Gemini or honest local) --
   async summarizeBoard(ctx) {
+    rateLimit(ctx, 'ai', 30, 60000);
     const { room } = await requireAccess(ctx.body.code, ctx.email, 'view');
     const [board, messages] = await Promise.all([assembleBoard(room), loadChat(room.code)]);
     const texts = [], openItems = [], doneItems = [];
@@ -1336,6 +1381,7 @@ const actions = {
     }
   },
   async cleanSketch(ctx) {
+    rateLimit(ctx, 'ai', 30, 60000);
     await requireAccess(ctx.body.code, ctx.email, 'edit');
     const rawBoxes = Array.isArray(ctx.body.boxes) ? ctx.body.boxes
       : Array.isArray(ctx.body.strokes) ? ctx.body.strokes : [];
@@ -1540,9 +1586,8 @@ const actions = {
   async setTeamSeats(ctx) {
     const { team } = await requireTeamRole(ctx, ['admin']);
     const seats = Math.round(num(ctx.body.seats, 0, 1000, 0));
-    if (!paymentsLive()) {
-      return { status: 'coming-soon', message: 'Team billing is coming soon — seats are free for now.', team: teamView(team, ctx.email) };
-    }
+    // Seats only ever change through a verified payment/webhook.
+    return { status: 'coming-soon', message: 'Team billing is coming soon — seats are free for now.', team: teamView(team, ctx.email) };
     team.seats = seats;
     team.plan = seats > 0 ? 'team' : 'free';
     await saveTeam(team);
@@ -1832,7 +1877,7 @@ export default async function handler(req, res) {
     if (action === 'google-start' || action === 'google-callback') {
       return await handleGoogle(req, res, action, url);
     }
-    if (!action || !actions[action]) return json(res, 400, { ok: false, error: 'Unknown action' });
+    if (!action || !Object.hasOwn(actions, action)) return json(res, 400, { ok: false, error: 'That action is not available. Please refresh the page.', code: 'unknown_action' });
     if (method !== 'POST' && action !== 'health' && action !== 'me' && action !== 'auth-config') {
       return json(res, 405, { ok: false, error: 'Use POST for this action' });
     }
@@ -1853,9 +1898,9 @@ export default async function handler(req, res) {
     return json(res, 200, { ok: true, ...result });
   } catch (e) {
     if (e instanceof HttpError || (e && e.status)) {
-      return json(res, e.status, { ok: false, error: e.message });
+      return json(res, e.status, { ok: false, error: e.message, code: e.code || (e.status===401?'login_required':e.status===403?'forbidden':e.status===404?'not_found':e.status===429?'rate_limited':'error') });
     }
     console.error('[onesketch] api error:', e);
-    return json(res, 500, { ok: false, error: 'Server error' });
+    return json(res, 500, { ok: false, error: 'Something went wrong on our side. Please try again in a moment.', code: 'server_error' });
   }
 }

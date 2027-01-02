@@ -14,9 +14,14 @@ let myName=store.get("os_name",""), myColor=store.get("os_color",COLORS[Math.flo
 store.set("os_color",myColor);
 let user=null, userChecked=false;
 function toast(msg,kind){
-  const t=document.createElement("div");t.className="toast"+(kind?" "+kind:"");t.textContent=msg;
-  $("#toasts").appendChild(t);setTimeout(()=>t.remove(),kind==="err"?5200:3400);
+  const t=document.createElement("div");t.className="toast"+(kind?" "+kind:"");
+  const span=document.createElement("span");span.textContent=msg;t.appendChild(span);
+  const x=document.createElement("button");x.className="toast-x";x.textContent="✕";x.setAttribute("aria-label","Dismiss message");
+  x.onclick=()=>t.remove();t.appendChild(x);
+  $("#toasts").appendChild(t);setTimeout(()=>t.remove(),kind==="err"?8000:4200);
 }
+function autoGuestName(){if(!myName){myName="Guest "+Math.floor(1000+Math.random()*9000);store.set("os_name",myName)}return myName}
+function parseRoomCode(v){v=String(v||"").trim();const m=v.match(/join\/([A-Za-z0-9-]+)/)||v.match(/room\/([A-Za-z0-9-]+)/);if(m)v=m[1];return v.replace(/[^A-Za-z0-9]/g,"").toUpperCase().slice(0,12)}
 async function api(action,params){
   let res;
   try{
@@ -25,10 +30,10 @@ async function api(action,params){
       method:"POST",credentials:"same-origin",signal:ctl.signal,
       headers:{"Content-Type":"application/json"},body:JSON.stringify(params||{})
     })}finally{clearTimeout(killer)}
-  }catch(e){throw new Error("Network problem — check your connection and try again.")}
+  }catch(e){const err=new Error("Network problem — check your connection and try again.");err.status=0;err.code="network";throw err}
   let data=null; try{data=await res.json()}catch(e){}
-  if(!data) throw new Error("Server not reachable yet ("+res.status+"). Please try again in a moment.");
-  if(!data.ok) throw new Error(data.error||"Something went wrong.");
+  if(!data){const err=new Error("Server is busy right now. Please try again in a moment.");err.status=res.status;err.code="server";throw err}
+  if(!data.ok){const err=new Error(data.error||"Something went wrong. Please try again.");err.status=res.status;err.code=data.code||"";throw err}
   return data;
 }
 async function ensureUser(force){
@@ -40,7 +45,7 @@ async function ensureUser(force){
 }
 function rememberRoom(code){if(!code)return;let r=store.get("os_rooms",[]);r=[code,...r.filter(c=>c!==code)].slice(0,40);store.set("os_rooms",r)}
 async function copyText(txt,label){
-  try{await navigator.clipboard.writeText(txt);toast((label||"Copied")+": "+txt,"ok")}
+  try{await navigator.clipboard.writeText(txt);toast((label||"Copied")+(txt.length<=14?": "+txt:" copied"),"ok")}
   catch(e){toast("Copy this: "+txt)}
 }
 function downloadBlob(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000)}
@@ -107,7 +112,7 @@ function maybeSharePrompt(code){
   d.querySelector(".share-prompt-x").onclick=()=>d.remove();
 }
 async function createBoardFlow(name,visibility){
-  await askGuestName();
+  autoGuestName();
   const d=await api("createRoom",{name:name||"Untitled board",visibility:visibility||"open"});
   rememberRoom(d.room.code); markFreshRoom(d.room.code);
   location.hash="#/room/"+d.room.code;
@@ -134,8 +139,7 @@ async function viewJoinWelcome(code){
     +'<p class="muted small">Guests sketch right away. <a href="#/login">Log in</a> only if you want boards &amp; teams saved to an account.</p>'
     +"</div></main>";
   const join=()=>{
-    if(!user){const v=$("#jw-name").value.trim();if(!v){toast("Please enter your name.","err");$("#jw-name").focus();return}
-      myName=v;store.set("os_name",v)}
+    if(!user){const v=$("#jw-name").value.trim();myName=v||autoGuestName();store.set("os_name",myName)}
     store.set("os_join_ok",code);location.hash="#/room/"+encodeURIComponent(code)};
   $("#jw-join").onclick=join;
   const inp=$("#jw-name"); if(inp){inp.onkeydown=e=>{if(e.key==="Enter")join()}; if(!myName)inp.focus()}
@@ -156,15 +160,13 @@ async function viewHome(){
     +'<section class="hero glass"><h1>ONESKETCH</h1>'
     +'<p class="tagline">Draw, write, map, chat, talk and code — together, live, on one simple board for everyone.</p>'
     +'<div class="hero-actions"><button class="btn primary hero-create" id="create">✏️ Create free board — no sign-up</button></div>'
-    +'<form class="joinbox" id="joinf"><input class="field" id="joincode" maxlength="12" placeholder="ROOM CODE" aria-label="Room code">'
+    +'<form class="joinbox" id="joinf"><input class="field" id="joincode" maxlength="200" placeholder="ROOM CODE or invite link" aria-label="Room code">'
     +'<button class="btn primary" type="submit">Join board</button></form>'
     +'<p class="muted small">Guest-first: create or join in seconds, invite with a link or code. '
     +(user?'<a href="#/dashboard">Open my dashboard</a>'
           :'Want boards saved? <a href="#/login">Log in / sign up</a>')+"</p></section>"
-    +'<section class="tiles">'+tiles.map(t=>'<div class="tile glass-soft"><span class="ic">'+t[0]+"</span><b>"+t[1]+"</b><span>"+t[2]+"</span></div>").join("")+"</section>"
-    +'<section class="card glass" style="text-align:center"><h3 style="margin-top:0">👥 Bring your team/class</h3>'
-    +'<p class="muted small">ONESKETCH is better together — share it with your class, team or friends. They can start as guests, no sign-up.</p>'
-    +inviteStripHTML(siteUrl(),"Try ONESKETCH — a free online whiteboard to draw, write, map, chat, talk and code together live, no sign-up:")
+    +'<div class="feature-chips"><span>✏️ Draw live</span><span>🎙️ Voice + chat</span><span>💻 Code canvas</span></div>'
+    +'<section class="board-preview glass" aria-hidden="true"><svg viewBox="0 0 640 300" class="preview-svg"><path class="pv-line" d="M40 220 C160 90 260 260 380 130 S560 70 600 150" fill="none" stroke="#5b7fd9" stroke-width="7" stroke-linecap="round"/><rect x="70" y="52" width="150" height="96" rx="16" fill="#fff3a6"/><text x="92" y="94" font-size="21" fill="#3c3663">Idea!</text><circle cx="470" cy="84" r="42" fill="#c9f2d8"/><text x="470" y="92" font-size="19" text-anchor="middle" fill="#3c3663">Map</text><rect x="400" y="196" width="180" height="64" rx="14" fill="#2c2a4a"/><text x="420" y="236" font-size="18" fill="#9fd8f2" font-family="monospace">code.together()</text><g class="pv-cursor"><path d="M0 0 L20 12 L12 14 L9 24 Z" fill="#e05a8a" stroke="#fff"/><rect x="14" y="16" width="58" height="24" rx="12" fill="#e05a8a"/><text x="24" y="33" font-size="14" fill="#fff">Alex</text></g></svg></section>'
     +"</section>"
     +"<footer>ONESKETCH — one board, everyone together. Made for ideas, classes, teams and friends.<br>"
     +'<a href="/free-online-whiteboard.html">Free online whiteboard</a> · <a href="/collaborative-whiteboard.html">Collaborative whiteboard</a> · <a href="/mind-map-maker.html">Mind map maker</a> · <a href="/group-project-board.html">Group project board</a> · <a href="/classroom-whiteboard.html">Classroom whiteboard</a> · <a href="/code-collaboration.html">Code collaboration</a><br>'
@@ -176,7 +178,7 @@ async function viewHome(){
     catch(err){toast(err.message,"err");b.disabled=false;b.textContent="✏️ Create free board — no sign-up"}
   };
   $("#joinf").onsubmit=async e=>{e.preventDefault();
-    const code=$("#joincode").value.trim().toUpperCase();
+    const code=parseRoomCode($("#joincode").value);
     if(!code){toast("Enter a room code.","err");return}
     location.hash="#/join/"+encodeURIComponent(code)};
 }
@@ -185,7 +187,7 @@ async function viewHome(){
 async function viewLogin(){
   await ensureUser();
   if(user){location.hash="#/dashboard";return}
-  let tab="login";
+  let tab="login";const keep={name:"",email:"",pass:""};
   const render=()=>{
     $("#app").innerHTML=topbar()+'<main class="wrap"><div class="card glass center-box">'
       +'<h2 style="text-align:center">Welcome to ONESKETCH</h2>'
@@ -196,20 +198,22 @@ async function viewLogin(){
       +'<div class="or-divider"><span>or</span></div>'
       +'<div class="tabs"><button class="btn'+(tab==="login"?" primary":"")+'" id="t-login">Log in</button>'
       +'<button class="btn'+(tab==="signup"?" primary":"")+'" id="t-signup">Create account</button></div>'
-      +(tab==="signup"?'<label class="lbl">Name</label><input class="field" id="f-name" maxlength="40" autocomplete="name" placeholder="Your name">':"")
-      +'<label class="lbl">Email</label><input class="field" id="f-email" type="email" autocomplete="email" placeholder="you@example.com">'
-      +'<label class="lbl">Password</label><input class="field" id="f-pass" type="password" autocomplete="'+(tab==="signup"?"new-password":"current-password")+'" placeholder="••••••••">'
+      +(tab==="signup"?'<label class="lbl" for="f-name">Name</label><input class="field" id="f-name" maxlength="40" autocomplete="name" placeholder="Your name" value="'+esc(keep.name)+'">':"")
+      +'<label class="lbl" for="f-email">Email</label><input class="field" id="f-email" type="email" autocomplete="email" placeholder="you@example.com" value="'+esc(keep.email)+'">'
+      +'<label class="lbl" for="f-pass">Password</label><input class="field" id="f-pass" type="password" autocomplete="'+(tab==="signup"?"new-password":"current-password")+'" placeholder="••••••••" value="'+esc(keep.pass)+'"><label class="muted small" style="display:block;margin-top:8px"><input type="checkbox" id="f-show"> Show password</label>'
       +'<button class="btn primary" id="f-go" style="width:100%;margin-top:20px;padding:13px">'+(tab==="signup"?"Create account":"Log in")+"</button>"
       +"</div></main>";
-    $("#t-login").onclick=()=>{tab="login";render()};
-    $("#t-signup").onclick=()=>{tab="signup";render()};
-    $("#f-guest").onclick=async()=>{await askGuestName();location.hash="#/dashboard"};
+    const saveKeep=()=>{const n=$("#f-name");if(n)keep.name=n.value;keep.email=$("#f-email").value;keep.pass=$("#f-pass").value};
+    $("#t-login").onclick=()=>{saveKeep();tab="login";render()};
+    $("#t-signup").onclick=()=>{saveKeep();tab="signup";render()};
+    $("#f-show").onchange=e=>{$("#f-pass").type=e.target.checked?"text":"password"};
+    $("#f-guest").onclick=async()=>{autoGuestName();location.hash="#/dashboard"};
     const go=async()=>{
       const email=$("#f-email").value.trim(),pass=$("#f-pass").value;
       if(!email||!pass){toast("Enter email and password.","err");return}
       const b=$("#f-go");b.disabled=true;b.textContent="Please wait…";
       try{
-        if(tab==="signup"){const name=$("#f-name").value.trim();if(!name){toast("Enter your name.","err");b.disabled=false;render();return}
+        if(tab==="signup"){const name=$("#f-name").value.trim();if(!name){toast("Enter your name.","err");b.disabled=false;b.textContent="Create account";$("#f-name").focus();return}
           await api("signup",{name,email,password:pass,color:myColor})}
         else await api("login",{email,password:pass});
         userChecked=false;await ensureUser(true);
@@ -217,7 +221,7 @@ async function viewLogin(){
       }catch(err){toast(err.message,"err");b.disabled=false;b.textContent=tab==="signup"?"Create account":"Log in"}
     };
     $("#f-go").onclick=go;
-    $("#f-pass").onkeydown=e=>{if(e.key==="Enter")go()};
+    ["#f-email","#f-pass","#f-name"].forEach(sel=>{const el=$(sel);if(el)el.onkeydown=e=>{if(e.key==="Enter")go()}});
   };
   render();
 }
@@ -236,9 +240,7 @@ async function viewDashboard(){
     +'<button class="btn primary" type="submit">Join room</button></form>'
     +'<h3 style="margin-top:22px">Import backup</h3><p class="muted small">Restore a board from an ONESKETCH backup (.json) file.</p>'
     +'<input type="file" id="imp" accept=".json,application/json" class="field"></div>'
-    +'<div class="card glass"><h3 style="margin-top:0">👥 Bring your team/class</h3>'
     +'<p class="muted small">Share ONESKETCH with your class, team or friends — they join your board as guests in seconds, no sign-up. Or open a room below and tap <b>Invite</b>.</p>'
-    +inviteStripHTML(siteUrl(),"Try ONESKETCH — a free online whiteboard to draw, write, map, chat, talk and code together live, no sign-up:")
     +"</div>"
     +'<h2 style="margin-top:28px">My &amp; recent rooms</h2><div id="rooms"><div class="spinner"></div></div></main>';
   bindInviteStrip($("#app"));

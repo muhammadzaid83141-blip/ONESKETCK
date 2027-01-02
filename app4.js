@@ -14,6 +14,13 @@ function renderPresence(){
 }
 /* ---- Sync engine: ONE single-flight poll for board+chat+presence+voice.
    Changed entities only; local optimistic items are never wiped. ---- */
+function showSyncBanner(msg,dead){
+  let bn=document.querySelector("#syncbanner");
+  if(!bn){bn=document.createElement("div");bn.id="syncbanner";bn.className="sync-banner glass";bn.setAttribute("role","status");
+    const host=document.querySelector("#roomroot")||document.body;host.appendChild(bn)}
+  bn.innerHTML="";const s=document.createElement("span");s.textContent=msg;bn.appendChild(s);
+  if(dead){const a=document.createElement("a");a.className="btn small primary";a.href="#/dashboard";a.textContent="Dashboard";bn.appendChild(a)}
+}
 function heartbeat(){R&&(R.presenceDirty=true);syncNow()}
 function startSync(){syncNow()}
 function syncNow(force){
@@ -36,14 +43,18 @@ async function runSync(force){
     room.syncFails=0;
     if(needPresence){room.presenceDirty=false;room.lastPresenceAt=Date.now()}
     applySync(d,force);
-  }catch(e){if(R===room)room.syncFails++}
+    const bn=document.querySelector("#syncbanner");if(bn)bn.remove();
+  }catch(e){if(R===room){room.syncFails++;
+    if(e.status===403||e.status===404){room.syncDead=true;showSyncBanner("⚠️ This room is no longer available — access may have changed. Your board view is kept here.",true)}
+    else if(room.syncFails>=2)showSyncBanner("📡 Connection lost — reconnecting… keep sketching, changes will sync.",false);
+  }}
   finally{
     if(R===room){
       room.syncBusy=false;
       clearTimeout(room.syncTimer);
       const idleFor=Date.now()-(room.lastChangeAt||0);
-      const delay=document.hidden?10000:room.syncFails?Math.min(8000,1500*room.syncFails)
-        :room.voice.on?600:(idleFor>25000&&!room.presenceDirty?2800:1200);
+      const delay=room.syncDead?30000:document.hidden?10000:room.syncFails?Math.min(8000,1500*room.syncFails)
+        :room.voice.on?700:(idleFor>20000&&!room.presenceDirty?3000:idleFor>6000?1600:800);
       room.syncTimer=setTimeout(()=>runSync(),delay);
       if(room.syncQueued){room.syncQueued=false;setTimeout(()=>syncNow(),60)}
     }
@@ -71,9 +82,18 @@ function applySync(d,force){
     ||(d.codeDocs&&d.codeDocs.length)||(d.signals&&d.signals.length)||(d.vchunks&&d.vchunks.length))
     room.lastChangeAt=Date.now();
   room.room=d.room||room.room;room.role=d.role||room.role;
+  if(d.extras){const m=new Map((room.extras||[]).map(x=>[x.id,x]));let mx=room.since.extras||0;
+    d.extras.forEach(x=>{const{_ts,...c}=x;m.set(c.id,c);if(_ts>mx)mx=_ts});
+    if(d.manifest&&d.manifest.extras){const keep=new Set(d.manifest.extras);[...m.keys()].forEach(k=>{if(!keep.has(k))m.delete(k)})}
+    room.extras=[...m.values()];room.since.extras=mx;
+    if(window.OSExtra)OSExtra.onExtras(d.extras);
+    const ss=document.querySelector("#savestate");if(ss)ss.textContent="Saved ✓";
+    const cd=document.querySelector("#conndot");if(cd)cd.className="conn-dot ok";
+  }
+  if(d.hasMore)setTimeout(()=>syncNow(),80);
   const wasEdit=room.canEdit;room.canEdit=!!d.canEdit;
   const rn=$("#rname");if(rn&&rn.textContent!==(room.room.name||""))rn.textContent=room.room.name||"Untitled board";
-  if(wasEdit!==room.canEdit){renderRoomShell();fitBoard()}
+  if(wasEdit!==room.canEdit){const keepPanel=room.panel,keepUnread=room.unread;room.editing=false;renderRoomShell();fitBoard();room.unread=keepUnread;if(keepPanel)openPanel(keepPanel)}
   // legacy arrays first (older rooms/imports/restores)
   let legacyStrokes=[],legacyEls=[],legacyDocs=[];
   if(d.legacy){
@@ -224,7 +244,8 @@ const DEFAULT_ICE=[
   {urls:"turn:openrelay.metered.ca:443",username:"openrelayproject",credential:"openrelayproject"},
   {urls:"turn:openrelay.metered.ca:443?transport=tcp",username:"openrelayproject",credential:"openrelayproject"},
   {urls:"turns:openrelay.metered.ca:443?transport=tcp",username:"openrelayproject",credential:"openrelayproject"}];
-async function joinVoice(){
+async function joinVoice(){if(R&&R.voice&&(R.voice.on||R.voice.joining))return;if(R)R.voice.joining=true;try{return await joinVoiceInner()}finally{if(R)R.voice.joining=false}}
+async function joinVoiceInner(){
   const v=R.voice;
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
     toast("Voice needs a microphone — this browser does not support it.","err");return;
@@ -635,6 +656,7 @@ function renderCodeBody(){
     +'<div class="muted small" id="code-status" style="margin-top:5px">Saved · by '+esc(doc.updatedBy||"")+"</div>"
     +'<div class="toolgrid">'
     +(doc.lang==="javascript"?'<button class="tool" id="code-run">▶ Run</button>':"")
+    +((doc.lang!=="javascript"&&doc.lang!=="html"&&doc.lang!=="markdown")?'<span class="muted small" style="align-self:center">Run/Preview: JavaScript, HTML, Markdown</span>':"")
     +((doc.lang==="html"||doc.lang==="markdown")?'<button class="tool" id="code-preview">👁 Preview</button>':"")
     +'<button class="tool" id="code-copy">⧉ Copy</button><button class="tool" id="code-dl">⬇ Download</button>'
     +'<button class="tool" id="code-pin">📌 Pin to board</button>'
@@ -645,10 +667,11 @@ function renderCodeBody(){
   const scheduleSave=()=>{
     status.textContent="Typing…";
     clearTimeout(saveTimer);
+    const snap={content:area.value,name:($("#code-name")?$("#code-name").value.trim():"")||doc.name,lang:$("#code-lang")?$("#code-lang").value:doc.lang};
     saveTimer=setTimeout(async()=>{
       try{
-        const d=await api("codeSave",{code:R.code,id:doc.id,content:area.value,
-          name:$("#code-name").value.trim()||doc.name,lang:$("#code-lang").value,baseUpdatedAt:doc.updatedAt});
+        const d=await api("codeSave",{code:R.code,id:doc.id,content:snap.content,
+          name:snap.name,lang:snap.lang,baseUpdatedAt:doc.updatedAt});
         if(d.doc)Object.assign(doc,d.doc);
         R.codeDirty=false;status.textContent=d.conflict?"Saved (a teammate edited too — latest kept)":"Saved ✓";
         renderCodeTabs();
@@ -668,11 +691,20 @@ function renderCodeBody(){
   $("#code-name").onchange=scheduleSave;
   $("#code-lang").onchange=()=>{scheduleSave();setTimeout(()=>renderCodeBody(),900)};
   const run=$("#code-run");if(run)run.onclick=()=>{
-    const logs=[];const fake={log:(...a)=>logs.push(a.map(x=>typeof x==="object"?JSON.stringify(x):String(x)).join(" ")),
-      error:(...a)=>logs.push("Error: "+a.join(" ")),warn:(...a)=>logs.push("Warn: "+a.join(" "))};
-    try{new Function("console",area.value)(fake)}
-    catch(e){logs.push("❌ "+e.message)}
-    $("#code-out").innerHTML='<div class="output">'+esc(logs.join("\n")||"(no output — use console.log)")+"</div>";
+    const out=$("#code-out");out.innerHTML='<div class="output">Running…</div>';
+    const frame=document.createElement("iframe");frame.setAttribute("sandbox","allow-scripts");
+    frame.style.display="none";document.body.appendChild(frame);
+    const logs=[];let done=false;
+    const finish=()=>{if(done)return;done=true;window.removeEventListener("message",onMsg);frame.remove();
+      out.innerHTML='<div class="output">'+esc(logs.join("\n")||"(no output — use console.log)")+"</div>"};
+    const onMsg=e=>{if(e.source!==frame.contentWindow)return;const d=e.data||{};
+      if(d.t==="log")logs.push(d.v);if(d.t==="done")finish()};
+    window.addEventListener("message",onMsg);
+    setTimeout(()=>{if(!done){logs.push("⏱ Stopped after 2 seconds (possible infinite loop).");finish()}},2000);
+    frame.srcdoc="<script>const send=(t,v)=>parent.postMessage({t,v},'*');"
+      +"console.log=(...a)=>send('log',a.map(x=>typeof x==='object'?JSON.stringify(x):String(x)).join(' '));"
+      +"console.error=(...a)=>send('log','Error: '+a.join(' '));console.warn=(...a)=>send('log','Warn: '+a.join(' '));"
+      +"try{"+area.value.replace(/<\/script/gi,"<\\/script")+"}catch(e){send('log','❌ '+e.message)}send('done');<\/script>";
   };
   const prev=$("#code-preview");if(prev)prev.onclick=()=>{
     const out=$("#code-out");

@@ -24,7 +24,7 @@
           "value": "public, max-age=0, must-revalidate"
         }
       ],
-      "source": "/(app1|app2|app3|app4|app5|app6).js"
+      "source": "/(app1|app2|app3|app4|app5|app6|app7).js"
     },
     {
       "headers": [
@@ -81,7 +81,7 @@
       ]
     },
     {
-      "source": "/(free-online-whiteboard|collaborative-whiteboard|mind-map-maker|group-project-board|classroom-whiteboard|code-collaboration).html",
+      "source": "/(free-online-whiteboard|collaborative-whiteboard|mind-map-maker|group-project-board|classroom-whiteboard|code-collaboration|online-whiteboard-with-voice-chat).html",
       "headers": [
         {
           "key": "Cache-Control",

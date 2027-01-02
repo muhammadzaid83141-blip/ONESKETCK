@@ -81,3 +81,6 @@
   .comment-pin{width:40px;height:40px;font-size:17px}
   .os-sec{padding:12px}
 }
+.zoomctl{top:calc(64px + env(safe-area-inset-top))!important}
+.os-iconbtn{min-width:44px;min-height:44px}
+#os-lockveil{z-index:78}

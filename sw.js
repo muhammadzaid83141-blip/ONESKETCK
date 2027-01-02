@@ -2,7 +2,7 @@
 /* ONESKETCH service worker — app-shell cache for install/offline (Phase 11).
    Stale-while-revalidate for the shell, network-only for /api/ so board
    data is never served stale. Bump CACHE when shell files change shape. */
-const CACHE = "os-shell-v1";
+const CACHE = "os-shell-v3-20270102";
 const SHELL = [
   "/",
   "/index.html",

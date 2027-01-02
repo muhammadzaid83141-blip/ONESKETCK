@@ -119,11 +119,11 @@
       const center = node(cx - 140, cy - 50, plan.title, "#e6defc", 280);
       branches.forEach((b, i) => {
         const a = (i / branches.length) * Math.PI * 2 - Math.PI / 2;
-        const bx = cx + Math.cos(a) * 460 - 115, by = cy + Math.sin(a) * 300 - 44;
+        const bx = Math.max(10,Math.min(1370,cx + Math.cos(a) * 460 - 115)), by = Math.max(10,Math.min(900,cy + Math.sin(a) * 300 - 44));
         const bn = node(bx, by, b.label, ["#c4e6ff", "#c9f2d8", "#ffd6e8", "#ffe3c2", "#fff3a6", "#e6defc"][i % 6]);
         conn(center, bn);
         (b.children || []).slice(0, 3).forEach((c, j) => {
-          const cn = node(cx + Math.cos(a) * 720 - 95 + (j - 1) * 30, cy + Math.sin(a) * 430 - 40 + (j - 1) * 96, c, "#ffffff", 190);
+          const cn = node(Math.max(10,Math.min(1400,cx + Math.cos(a) * 720 - 95 + (j - 1) * 30)), Math.max(10,Math.min(910,cy + Math.sin(a) * 430 - 40 + (j - 1) * 96)), c, "#ffffff", 190);
           conn(bn, cn);
         });
       });
@@ -162,7 +162,10 @@
         await bulkAdd(planElements(plan, kind));
         openPanel(null);
         toast(d.mode === "gemini" ? "AI board ready ✨" : "Smart layout ready ✨", "ok");
-      } catch (e) { toast(e.message, "err"); btn.disabled = false; btn.textContent = "Try again"; }
+      } catch (e) {
+        try { await bulkAdd(planElements(localPlan(prompt, kind), kind)); openPanel(null); toast("Smart layout ready ✨ (offline mode)", "ok"); }
+        catch (e2) { toast(e.message, "err"); btn.disabled = false; btn.textContent = "Try again"; }
+      }
     };
     $("#ai-prompt").focus();
   }
@@ -521,7 +524,7 @@
       const mine = pres.presenterId === clientId;
       const html = '<span>▶ ' + esc(mine ? "You are presenting" : (pres.presenterName || "Presenting"))
         + " · slide " + ((pres.index || 0) + 1) + "/" + Math.max(1, list.length) + "</span>"
-        + (mine || R.canEdit
+        + (mine
           ? '<button class="btn small" id="pb-prev">← Prev</button><button class="btn small" id="pb-next">Next →</button>'
             + '<button class="btn small danger" id="pb-stop">Stop</button>'
           : '<button class="btn small" id="pb-follow">' + (F.follow ? "Following ✓" : "Follow") + "</button>");
@@ -558,6 +561,7 @@
   setInterval(tick, 300);
   document.addEventListener("keydown", e => {
     if (!R || !F.presenting) return;
+    const t=e.target;if(t&&(["INPUT","TEXTAREA","SELECT"].includes(t.tagName)||t.isContentEditable))return;
     const pres = state().presentation; if (!pres || !pres.active) return;
     if (e.key === "ArrowRight" || e.key === " ") { e.preventDefault(); presentStep((pres.index || 0) + 1).catch(() => {}); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); presentStep((pres.index || 0) - 1).catch(() => {}); }
